@@ -105,13 +105,14 @@ namespace Troika.Desktop {
             finally { refreshing = false; }
         }
         public async Task Start(string task, Dictionary<string, string> sources, CancellationToken token) {
+            string conversation = api.SessionId;
             await Refresh(token);
             var handshake = await api.Get("/v1/development/projects", token);
             if (!Json.Flag(handshake, "enabled")) throw new InvalidOperationException("Разработка доступна только в Pro.");
             var identity = api.Account.Email;
-            string fingerprint; using (var hash = System.Security.Cryptography.SHA256.Create()) fingerprint = Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Json.Encode(new { identity, task, sources }))));
+            string fingerprint; using (var hash = System.Security.Cryptography.SHA256.Create()) fingerprint = Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Json.Encode(new { identity, conversation, task, sources }))));
             string key; if (!startKeys.TryGetValue(fingerprint, out key)) startKeys[fingerprint] = key = "development-" + Guid.NewGuid().ToString("N");
-            await api.Call("POST", "/v1/runs", new { workflow = "development", input = task, title = task.Substring(0, Math.Min(task.Length, 70)), free_only = true, budget_tokens=250000, budget_approved=true, artifact_delivery = "device", idempotency_key = key, files = sources == null ? null : sources.Select(p => new { path = p.Key, content = p.Value }).ToArray() }, token);
+            await api.Call("POST", "/v1/runs", new { workflow = "development", conversation_id = conversation, input = task, title = task.Substring(0, Math.Min(task.Length, 70)), free_only = true, budget_tokens=250000, budget_approved=true, artifact_delivery = "device", idempotency_key = key, files = sources == null ? null : sources.Select(p => new { path = p.Key, content = p.Value }).ToArray() }, token);
             if (identity != api.Account.Email) throw new OperationCanceledException();
             startKeys.Remove(fingerprint);
             await Refresh(token);

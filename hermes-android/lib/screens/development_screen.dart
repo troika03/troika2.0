@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/assistant_service.dart';
 
 import '../services/development_agent_service.dart';
 import '../services/development_autopilot_service.dart';
@@ -289,11 +291,15 @@ class _DevelopmentScreenState extends State<DevelopmentScreen> {
             await File(_selected!.localPath!).readAsBytes());
       }
       if (_background != null) {
+        if (!mounted) return;
+        final conversation = context.read<AssistantService?>()?.conversationId;
         await _background!.start(
-            _task.text.trim().isEmpty
-                ? 'Сохрани функции проекта, проверь и исправь ошибки.'
-                : _task.text.trim(),
-            sources: sources);
+          _task.text.trim().isEmpty
+              ? 'Сохрани функции проекта, проверь и исправь ошибки.'
+              : _task.text.trim(),
+          sources: sources,
+          conversationId: conversation,
+        );
         if (mounted) {
           setState(() => _status =
               'Автопилот запущен. Можно вернуться к разговору; проект продолжает работу.');

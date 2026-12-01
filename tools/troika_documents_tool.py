@@ -71,6 +71,21 @@ def _record_created(
     )
 
 
+def _device_file(identity, filename, kind, mime, data, review=None):
+    project_id = get_session_env("TROIKA_PROJECT_ID", "")
+    artifact = device_deliveries.create(identity[0], identity[1], filename, kind, mime, data, project_id=project_id)
+    if project_id:
+        from troika_product.proactive import ProactiveStore
+        store = ProactiveStore(Path(get_session_env("TROIKA_PRODUCT_ACCESS_DB", "")))
+        try:
+            store.record_delivery(AccessPrincipal(*identity), artifact, review=(review or {}).get("status", ""),
+                                  execution="not_run" if kind == "zip" else "")
+        except Exception:
+            device_deliveries.acknowledge(artifact["id"], identity[0], identity[1])
+            raise
+    return artifact
+
+
 def _create_artifact(
     args: dict[str, Any],
     *,
@@ -114,7 +129,7 @@ def _create_artifact(
             mime = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                     "pdf": "application/pdf"}[kind]
-            artifact = device_deliveries.create(user_id, device_id, filename, kind, mime, data)
+            artifact = _device_file(identity, filename, kind, mime, data)
             return json.dumps({"ok": True, "artifact": artifact,
                                "message": "File prepared for device download; not yet saved on device."},
                               ensure_ascii=False)
@@ -181,7 +196,7 @@ def _handle_project(args: dict[str, Any], **kwargs: Any) -> str:
         if is_interrupted():
             raise InterruptedError("Development stopped")
         name = str(args.get("title") or "project")
-        artifact = device_deliveries.create(identity[0], identity[1], name, "zip", "application/zip", data)
+        artifact = _device_file(identity, name, "zip", "application/zip", data, review)
         return json.dumps({"ok": True, "artifact": artifact, "checks": checks,
                            "review": review, "execution": "not_run",
                            "message": "Source project prepared. API model review is not test execution; see MODEL_REVIEW.md."

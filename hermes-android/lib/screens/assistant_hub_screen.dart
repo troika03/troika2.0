@@ -1,9 +1,12 @@
 import 'dart:io';
+import 'package:provider/provider.dart';
+import '../services/assistant_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../config/troika_config.dart';
 import '../services/troika_api_service.dart';
+import '../services/project_folder.dart';
 import '../services/reminder_delivery_service.dart';
 import '../widgets/troika_page.dart';
 import '../theme/troika_theme.dart';
@@ -18,7 +21,9 @@ class AssistantHubScreen extends StatefulWidget {
 
 class _AssistantHubScreenState extends State<AssistantHubScreen> {
   static const _platform = MethodChannel('com.troika.hermes/background');
-  final TroikaApiService _api = TroikaApiService();
+  late final TroikaApiService _api = TroikaApiService(
+    activeConversationId: () => context.read<AssistantService?>()?.conversationId,
+  );
   late final ReminderDeliveryService _delivery =
       widget.reminderDelivery ?? ReminderDeliveryService.instance;
   List<TroikaProject> _projects = const [];
@@ -114,6 +119,40 @@ class _AssistantHubScreenState extends State<AssistantHubScreen> {
         _loading = false;
         _error = error.toString();
       });
+    }
+  }
+
+  Future<void> _showProject(TroikaProject project) async {
+    try {
+      final description = await _api.projectDescription(project.id);
+      if (!mounted) return;
+      await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
+        title: Text(project.name),
+        content: SingleChildScrollView(child: SelectableText(description)),
+        actions: [
+          if (Platform.isAndroid)
+            TextButton(onPressed: () async {
+              try {
+                final chosen = await ProjectFolder.choose(project.id);
+                if (chosen && dialog.mounted) Navigator.pop(dialog);
+              } on PlatformException catch (e) {
+                if (mounted) _showError(e.message ?? 'Папка недоступна');
+              }
+            }, child: const Text('Выбрать папку проекта')),
+          if (Platform.isAndroid)
+            TextButton(onPressed: () async {
+              try {
+                await ProjectFolder.reset(project.id);
+                if (dialog.mounted) Navigator.pop(dialog);
+              } catch (_) {
+                if (mounted) _showError('Не удалось сбросить папку.');
+              }
+            }, child: const Text('Хранить в приложении')),
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Закрыть')),
+        ],
+      ));
+    } catch (_) {
+      if (mounted) _showError('Не удалось открыть проект.');
     }
   }
 
@@ -498,6 +537,14 @@ class _AssistantHubScreenState extends State<AssistantHubScreen> {
                       _empty(
                         'Создай проект. Потом скажи: «запомни это в проект».',
                         action: _createProject,
+                      ),
+                    if (_activeProject case final active?)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: () => _showProject(active),
+                          child: const Text('Карточка проекта'),
+                        ),
                       ),
                     for (final project in _projects)
                       _ProjectCard(

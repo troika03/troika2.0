@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val FLUTTER_CHANNEL = "com.troika.hermes/background"
+    private var projectFolder: ProjectFolder? = null
     private val REQ_CALENDAR = 7421
     private val REQ_LOCATION = 7422
     private val REQ_LOCATION_BG = 7423
@@ -91,6 +92,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        projectFolder = ProjectFolder(this, flutterEngine.dartExecutor.binaryMessenger)
         voiceHost = this
         OwnProviderSession.attach(flutterEngine)
         DevelopmentCheckBridge(this, flutterEngine)
@@ -694,6 +696,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Uses the platform MediaProjection consent result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        projectFolder?.selected(requestCode, resultCode, data)
         if (requestCode == REQ_SCREEN_CAPTURE) {
             if (resultCode == RESULT_OK && data != null) {
                 val serviceIntent = ScreenCaptureService.startIntent(this, resultCode, data)

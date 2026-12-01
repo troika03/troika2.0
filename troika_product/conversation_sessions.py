@@ -237,7 +237,7 @@ class ConversationSessions:
                 for message in self.db.get_messages(sid)]
         return sorted(rows, key=lambda m: (m.get("timestamp", 0), m.get("id", 0)))
 
-    def resolve(self, principal, session_id, message, supplied_history=(), *, now=None):
+    def resolve(self, principal, session_id, message, supplied_history=(), *, now=None, force_reason=None):
         """Choose a session atomically; client replay cannot undo a rotation."""
         from troika_product.working_context import token_count
 
@@ -272,8 +272,8 @@ class ConversationSessions:
             effective_id = active["session_id"]
             history = self.db.get_messages_as_conversation(effective_id)
             has_history = bool(history or active["turns"])
-            reason = None
-            if has_history:
+            reason = force_reason if has_history else None
+            if has_history and reason is None:
                 if conversation_only(message):
                     reason = "conversation"
                 elif history and conversation_only(next(

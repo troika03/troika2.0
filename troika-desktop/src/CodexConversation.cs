@@ -18,7 +18,13 @@ namespace Troika.Desktop {
         private static readonly Regex ProjectContext = new Regex(@"\b(?:проект\w*|репозитори\w+|код\w*|тест\w*|сборк\w+|баг\w*|фронтенд\w*|бэкенд\w*|сайт\w*|лендинг\w*|приложени\w+|компонент\w*|интерфейс\w*|кнопк\w+|форм[аеуы]\b|авторизаци\w+|api|readme|css|html|javascript|python|typescript|react|npm|pytest)\b", Options);
         private static readonly Regex Unrelated = new Regex(Request + @"(?:проверь\s+(?:погод\w+|почт\w+|новост\w+)|(?:создай|напиши|сделай|добавь|запусти)\s+(?:мне\s+)?(?:презентаци\w+|письм\w+|доклад\w*|документ\w*|отч[её]т\w*|напоминани\w+|заметк\w+|музык\w+|калькулятор|блокнот|приложение\s+к\s+договору)\b)", Options);
 
+        private static readonly Regex ProjectMemory = new Regex(Request +
+            @"(?:запомни|переключись\s+на|(?:исправь|измени|замени|удали|перенеси)\s+(?:решение|запись|правило)\b)", Options);
+        private static readonly Regex ResumeProject = new Regex(Request +
+            @"продолж(?:им|ай|и)\b[^,;.!?]*[.!?]?\s*$", Options);
+
         public static string Match(string input, bool hasProject) {
+            if (ProjectMemory.IsMatch(input) || ResumeProject.IsMatch(input)) return "";
             if (Unrelated.IsMatch(input)) return "";
             if (NewProject.IsMatch(input)) return "new";
             if (Creation.IsMatch(input)) return hasProject ? "continue" : "new";

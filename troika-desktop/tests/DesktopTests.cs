@@ -109,6 +109,35 @@ namespace Troika.Desktop {
                     using (var api = Client(handler)) { await ExpectError(async () => { await store.Receive(api, delivery, CancellationToken.None); }, "503"); var saved = await store.Receive(api, delivery, CancellationToken.None); Assert(File.ReadAllBytes(saved).SequenceEqual(bytes), "invalid saved bytes"); } Assert(downloads == 1 && acknowledgements == 2 && store.Files(Session().Email).Count() == 1, "duplicate delivery");
                 } finally { Directory.Delete(path, true); }
             });
+            await Test("project folder receives verified bytes before ACK and keeps user edits", async () => {
+                string root = Temporary();
+                try {
+                    var bytes = Encoding.ASCII.GetBytes("%PDF-project");
+                    var item = Delivery(bytes);
+                    string project = "prj_" + new string('a', 32);
+                    item["project_id"] = project;
+                    var store = new LocalStore(root);
+                    string destination = Directory.CreateDirectory(Path.Combine(root, "chosen")).FullName;
+                    store.SetProjectFolder(Session().Email, project, destination);
+                    Assert(store.ProjectFolder("another@example.test", project) == "", "folder leaked between accounts");
+                    string copy = Path.Combine(destination, Json.Text(item, "id") + "-test.pdf");
+                    int acknowledgements = 0;
+                    var handler = new FakeHandler { Route = request => {
+                        if (request.Method == HttpMethod.Get)
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+                        Assert(File.ReadAllBytes(copy).SequenceEqual(bytes), "ACK before project export");
+                        acknowledgements++;
+                        return FakeHandler.Value("{}", 200);
+                    }};
+                    using (var api = Client(handler)) {
+                        await store.Receive(api, item, CancellationToken.None);
+                        await store.Receive(api, item, CancellationToken.None);
+                        File.WriteAllText(copy, "user revision");
+                        await ExpectError(async () => { await store.Receive(api, item, CancellationToken.None); }, "изменён");
+                        Assert(File.ReadAllText(copy) == "user revision" && acknowledgements == 2, "changed file overwritten");
+                    }
+                } finally { Directory.Delete(root, true); }
+            });
             await Test("unsafe filenames fail before download", async () => {
                 var path = Temporary(); try { var delivery = Delivery(new byte[] { 1 }); var handler = new FakeHandler { Route = request => FakeHandler.Value("{}", 200) }; using (var api = Client(handler)) foreach (var name in new[] { "../outside.pdf", "C:\\outside.pdf", "CON.pdf", "a:stream", "a.pdf." }) { delivery["filename"] = name; await ExpectError(async () => { await new LocalStore(path).Receive(api, delivery, CancellationToken.None); }, "имя файла"); } Assert(handler.Requests.Count == 0, "unsafe name reached API"); } finally { Directory.Delete(path, true); }
             });

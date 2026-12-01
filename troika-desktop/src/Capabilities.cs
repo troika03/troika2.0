@@ -111,12 +111,42 @@ namespace Troika.Desktop {
             var items = Json.Rows(value, "projects").ToList();
             var selection = new ComboBox { Margin = new Thickness(0, 7, 0, 8) }; AccessibleName(selection, "Текущий проект");
             foreach (var item in items) { var row = new ComboBoxItem { Content = Json.Text(item, "name"), Tag = Json.Text(item, "id") }; selection.Items.Add(row); if (Json.Flag(item, "is_active")) selection.SelectedItem = row; }
-            selection.SelectionChanged += async delegate { if (selection.SelectedItem == null) return; var id = Convert.ToString(((ComboBoxItem)selection.SelectedItem).Tag); await Safe(async () => { await api.Call("PUT", "/v1/assistant/projects/" + Uri.EscapeDataString(id) + "/active", null, CancellationToken.None); }); }; panelContent.Children.Add(selection);
+            selection.SelectionChanged += async delegate { if (selection.SelectedItem == null) return; var id = Convert.ToString(((ComboBoxItem)selection.SelectedItem).Tag); await Safe(async () => { await api.Call("PUT", "/v1/assistant/projects/" + Uri.EscapeDataString(id) + "/active", null, CancellationToken.None); await OpenPanelTask("Дела"); }); }; panelContent.Children.Add(selection);
             AddPanelButton("Создать проект", () => {
                 panelContent.Children.Clear(); var name = Field("Название проекта", false); panelContent.Children.Add(name); int actions = panelContent.Children.Count; AddPanelButton("Создать", () => { var task = Safe(async () => { if (name.Text.Trim().Length < 2) throw new InvalidOperationException("Введите название проекта."); await api.Call("POST", "/v1/assistant/projects", new { name = name.Text.Trim() }, CancellationToken.None); await OpenPanelTask("Дела"); }); }, true); AddPanelButton("Отмена", () => OpenPanel("Дела"), false); CompactActions(actions); SurfaceGroup(0, "Новый проект", "Дайте название группе задач и заметок.", "files");
             }, false);
             var create = (Button)panelContent.Children[panelContent.Children.Count - 1]; panelContent.Children.Remove(create); panelContent.Children.Remove(selection);
             var controls = new Grid(); controls.ColumnDefinitions.Add(new ColumnDefinition()); controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); selection.Margin = new Thickness(0, 0, 10, 0); create.Margin = new Thickness(0); Grid.SetColumn(create, 1); controls.Children.Add(selection); controls.Children.Add(create); panelContent.Children.Add(controls);
+            AddPanelButton("Карточка проекта", () => {
+                var selected = selection.SelectedItem as ComboBoxItem;
+                if (selected != null) { var show = ShowProjectCard(Convert.ToString(selected.Tag)); }
+            }, false);
+        }
+        private async Task ShowProjectCard(string projectId) {
+            await Safe(async () => {
+                var owner = api.Account.Email;
+                var value = await api.Get("/v1/assistant/projects?card=" + Uri.EscapeDataString(projectId), CancellationToken.None);
+                if (owner != api.Account.Email) return;
+                panelContent.Children.Clear();
+                panelContent.Children.Add(Label(Json.Text(value, "description"), 14, muted));
+                string folder = store.ProjectFolder(owner, projectId);
+                if (folder.Length > 0) panelContent.Children.Add(Label(folder, 13, muted));
+                AddPanelButton("Выбрать папку проекта…", () => {
+                    using (var picker = new System.Windows.Forms.FolderBrowserDialog { Description = "Папка для новых файлов проекта" }) {
+                        if (picker.ShowDialog() == System.Windows.Forms.DialogResult.OK && api.Account.Email == owner) {
+                            store.SetProjectFolder(owner, projectId, picker.SelectedPath);
+                            var refresh = ShowProjectCard(projectId);
+                        }
+                    }
+                }, false);
+                if (folder.Length > 0) AddPanelButton("Хранить в приложении", () => {
+                    if (api.Account.Email == owner) {
+                        store.ResetProjectFolder(owner, projectId);
+                        var refresh = ShowProjectCard(projectId);
+                    }
+                }, false);
+                AddPanelButton("Назад к делам", () => OpenPanel("Дела"), false);
+            });
         }
         private async Task ShowNotes() {
             await Safe(async () => {

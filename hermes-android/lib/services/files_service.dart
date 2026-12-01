@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
 import 'account_service.dart';
 import 'request_identity.dart';
+import 'project_folder.dart';
 
 /// Один личный документ, созданный Тройкой для текущего аккаунта.
 class TroikaFile {
@@ -259,6 +260,11 @@ class FilesService {
     TroikaRequestIdentity identity,
   ) async {
     identity.check();
+    final project = artifact['project_id'];
+    if (Platform.isAndroid && project is String && project.isNotEmpty) {
+      await ProjectFolder.save(project, target, artifact, identity);
+      identity.check();
+    }
     final metadata = {...artifact, 'local_path': target.path};
     final metaFile = File('${target.path}.metadata.json');
     final partial = File('${metaFile.path}.partial');

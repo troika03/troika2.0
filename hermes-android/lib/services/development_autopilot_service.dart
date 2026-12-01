@@ -309,7 +309,7 @@ class DevelopmentAutopilotService extends ChangeNotifier {
     }
   }
 
-  Future<String> start(String task, {Map<String, String>? sources}) async {
+  Future<String> start(String task, {Map<String, String>? sources, String? conversationId}) async {
     await observe();
     // Require a fresh protocol handshake, even if the last snapshot was Pro.
     final handshake = await _request('GET', '/v1/development/projects', null);
@@ -318,12 +318,13 @@ class DevelopmentAutopilotService extends ChangeNotifier {
     }
     final owner = _owner;
     final fingerprint = sha256
-        .convert(utf8.encode(jsonEncode([owner, task, sources])))
+        .convert(utf8.encode(jsonEncode([owner, conversationId, task, sources])))
         .toString();
     final key = _startKeys.putIfAbsent(fingerprint,
         () => 'development-${DateTime.now().microsecondsSinceEpoch}');
     final result = await _request('POST', '/v1/runs', {
       'workflow': 'development',
+      if (conversationId != null) 'conversation_id': conversationId,
       'input': task,
       'title': task.length > 70 ? task.substring(0, 70) : task,
       'free_only': true,

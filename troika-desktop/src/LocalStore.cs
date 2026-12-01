@@ -38,6 +38,21 @@ namespace Troika.Desktop {
             } finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         public string FilesFolder(string owner) { return Path.Combine(Root, "files", Hash(Encoding.UTF8.GetBytes(owner.ToLowerInvariant()))); }
+        private string FolderPreference(string owner, string projectId) {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(projectId, @"\Aprj_[a-f0-9]{32}\z"))
+                throw new InvalidDataException("Недопустимый проект.");
+            return Path.Combine(FilesFolder(owner), "project-folders", projectId + ".txt");
+        }
+        public string ProjectFolder(string owner, string projectId) {
+            string preference = FolderPreference(owner, projectId);
+            return File.Exists(preference) ? File.ReadAllText(preference) : "";
+        }
+        public void SetProjectFolder(string owner, string projectId, string path) {
+            WriteAtomic(FolderPreference(owner, projectId), Encoding.UTF8.GetBytes(Path.GetFullPath(path)));
+        }
+        public void ResetProjectFolder(string owner, string projectId) {
+            File.Delete(FolderPreference(owner, projectId));
+        }
         public static string SafeName(string name) {
             if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.EndsWith(".") || name.EndsWith(" ") || name.Length > 140) throw new InvalidDataException("Недопустимое имя файла.");
             var stem = Path.GetFileNameWithoutExtension(name).ToUpperInvariant();
@@ -48,7 +63,8 @@ namespace Troika.Desktop {
             var id = Json.Text(item, "id");
             if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^delivery_[a-f0-9]{32}$")) throw new InvalidDataException("Недопустимый идентификатор передачи.");
             var name = SafeName(Json.Text(item, "filename"));
-            var folder = Path.Combine(FilesFolder(api.Account.Email), id);
+            string owner = api.Account.Email;
+            var folder = Path.Combine(FilesFolder(owner), id);
             var path = Path.Combine(folder, name);
             var expectedHash = Json.Text(item, "sha256");
             var size = Json.Number(item, "size");
@@ -57,6 +73,23 @@ namespace Troika.Desktop {
                 var bytes = await api.Download("/v1/device-files/" + id, 50 * 1024 * 1024, cancellation);
                 if (bytes.Length != size || Hash(bytes) != expectedHash) throw new InvalidDataException("Файл повреждён. Получение не подтверждено серверу.");
                 WriteAtomic(path, bytes);
+            }
+            cancellation.ThrowIfCancellationRequested();
+            if (api.Account.Email != owner) throw new OperationCanceledException();
+            string projectId = Json.Text(item, "project_id");
+            string destination = projectId.Length == 0 ? "" : ProjectFolder(owner, projectId);
+            if (destination.Length > 0) {
+                if (!Directory.Exists(destination)) throw new IOException("Папка проекта недоступна.");
+                string copy = Path.Combine(destination, id + "-" + name);
+                if (!File.Exists(copy)) {
+                    string temporary = Path.Combine(destination, Guid.NewGuid().ToString("N") + ".part");
+                    try {
+                        File.Copy(path, temporary);
+                        try { File.Move(temporary, copy); } catch (IOException) { if (!File.Exists(copy)) throw; }
+                    } finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                }
+                if (new FileInfo(copy).Length != size || Hash(File.ReadAllBytes(copy)) != expectedHash)
+                    throw new IOException("Файл в папке проекта изменён. Выберите другую папку.");
             }
             // Durable local file comes before ACK. Retry recognizes a saved delivery after a lost ACK.
             try { await api.Call("POST", "/v1/device-files/" + id + "/received", new { }, cancellation); }

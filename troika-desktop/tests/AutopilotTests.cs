@@ -24,6 +24,7 @@ namespace Troika.Desktop {
                 var body = Json.Parse(await request.Content.ReadAsStringAsync());
                 Assert(Json.Text(body, "workflow") == "development" && Json.Flag(body, "free_only"), "wrong workflow");
                 Assert(!body.ContainsKey("session_id"), "borrowed foreground session");
+                Assert(Json.Text(body, "conversation_id") == "conversation", "project selection lost the source conversation");
                 keys.Add(Json.Text(body, "idempotency_key")); posts++;
                 if (failPost) { failPost = false; throw new HttpRequestException("Connection interrupted"); }
                 return AutopilotHandler.Reply("{\"run_id\":\"project\"}", 202);

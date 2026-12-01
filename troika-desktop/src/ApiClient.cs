@@ -69,6 +69,7 @@ namespace Troika.Desktop {
         private static string Error(string body, int status) {
             var resource = Json.Map(Json.Get(SafeParse(body), "error"));
             switch (Json.Text(resource, "code")) {
+                case "project_choice_required": return Json.Text(resource, "message");
                 case "monthly_resource_exhausted": return "Недостаточно AI-токенов. Остаток и время обновления указаны в аккаунте.";
                 case "resource_usage_unknown": return "Расход уточняется; резерв сохранён. Повтор остановлен.";
                 case "resource_budget_approval_required": return "Достигнут предел расходов задачи. Продолжение требует подтверждения.";

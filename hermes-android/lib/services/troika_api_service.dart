@@ -1042,7 +1042,7 @@ class TroikaApiService {
     final response = await http
         .get(
           Uri.parse('${TroikaConfig.serverUrl}/v1/assistant/projects'),
-          headers: TroikaConfig.headers,
+          headers: TroikaRequestIdentity(conversationId: _activeConversationId?.call()).chatHeaders({}),
         )
         .timeout(const Duration(seconds: 15));
     _checkAssistantResponse(response, 'Проекты недоступны');
@@ -1054,6 +1054,17 @@ class TroikaApiService {
         .toList();
   }
 
+  Future<String> projectDescription(String id) async {
+    final identity = TroikaRequestIdentity();
+    final response = await http.get(
+      identity.uri('/v1/assistant/projects?card=${Uri.encodeQueryComponent(id)}'),
+      headers: identity.headers(),
+    ).timeout(const Duration(seconds: 15));
+    identity.check();
+    _checkAssistantResponse(response, 'Карточка проекта недоступна');
+    return jsonDecode(utf8.decode(response.bodyBytes))['description'] as String;
+  }
+
   Future<TroikaProject> createAssistantProject(
     String name, {
     String summary = '',
@@ -1061,7 +1072,7 @@ class TroikaApiService {
     final response = await http
         .post(
           Uri.parse('${TroikaConfig.serverUrl}/v1/assistant/projects'),
-          headers: TroikaConfig.headers,
+          headers: TroikaRequestIdentity(conversationId: _activeConversationId?.call()).chatHeaders({}),
           body: json.encode({'name': name, 'summary': summary}),
         )
         .timeout(const Duration(seconds: 15));
@@ -1080,7 +1091,7 @@ class TroikaApiService {
             '${TroikaConfig.serverUrl}/v1/assistant/projects/'
             '${Uri.encodeComponent(projectId)}/active',
           ),
-          headers: TroikaConfig.headers,
+          headers: TroikaRequestIdentity(conversationId: _activeConversationId?.call()).chatHeaders({}),
         )
         .timeout(const Duration(seconds: 15));
     _checkAssistantResponse(response, 'Проект не выбран');
@@ -1098,7 +1109,7 @@ class TroikaApiService {
       '${TroikaConfig.serverUrl}/v1/assistant/tasks',
     ).replace(queryParameters: query);
     final response = await http
-        .get(uri, headers: TroikaConfig.headers)
+        .get(uri, headers: TroikaRequestIdentity(conversationId: _activeConversationId?.call()).chatHeaders({}))
         .timeout(const Duration(seconds: 15));
     _checkAssistantResponse(response, 'Задачи недоступны');
     final data =
@@ -1156,7 +1167,7 @@ class TroikaApiService {
             '${TroikaConfig.serverUrl}/v1/assistant/tasks/'
             '${Uri.encodeComponent(taskId)}',
           ),
-          headers: TroikaConfig.headers,
+          headers: TroikaRequestIdentity(conversationId: _activeConversationId?.call()).chatHeaders({}),
           body: json.encode({'status': status}),
         )
         .timeout(const Duration(seconds: 15));

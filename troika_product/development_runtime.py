@@ -186,6 +186,28 @@ async def start_development_run(
             "Фоновые слоты заняты. Один слот сохраняется для разговора.",
             429,
         )
+    workspace = getattr(adapter, "_proactive_store", None)
+    workspace_id = ""
+    if workspace is not None:
+        from troika_product.capabilities import CapabilityStore
+        if not CapabilityStore(adapter._access_registry).preferences(principal)["assistant"]:
+            workspace = None
+    if workspace is not None:
+        if resume:
+            workspace_id = workspace.work_project(principal, resume["project_id"])
+        else:
+            channel = body.get("conversation_id") or request.headers.get("X-Hermes-Session-Id")
+            if channel and not isinstance(channel, str):
+                return error("invalid_conversation", "Проверьте идентификатор разговора.")
+            if channel:
+                denied = adapter._authorize_product_session(request, channel, claim=True)
+                if denied is not None:
+                    return denied
+                turn = workspace.project_turn(principal, channel, task, work=True)
+                if turn.reply:
+                    return error("project_choice_required", turn.reply, 409)
+                workspace_id = turn.project_id
+                task = turn.message
     quota = adapter._consume_product_request_quota(request)
     if quota is not None:
         return quota
@@ -228,6 +250,8 @@ async def start_development_run(
             "Версия проекта изменилась. Обновите контрольную копию.",
             409,
         )
+    if workspace_id:
+        workspace.work_project(principal, project_id, project_id=workspace_id)
     keys[identity] = (run_id, digest)
     loop = asyncio.get_running_loop()
     stopped = threading.Event()
@@ -380,7 +404,13 @@ async def start_development_run(
                     guard._expensive_approved = (
                         resume["budget_approved"] if resume else budget_approved
                     )
-            return team.run(task, initial)
+            context = []
+            if workspace is not None and adapter._memory_store is not None:
+                context.append(adapter._memory_store.assistant_context(principal, query=task))
+            if workspace_id:
+                context.append(workspace.assistant_context(principal, project_id=workspace_id))
+            instruction = "\n\n".join([task, *filter(None, context)])
+            return team.run(instruction, initial)
 
     async def run_and_close():
         try:
@@ -408,8 +438,11 @@ async def start_development_run(
             if cancelled():
                 raise InterruptedError()
             artifact = device_deliveries.create(
-                principal.user_id, principal.device_id, title, kind, mime, data
+                principal.user_id, principal.device_id, title, kind, mime, data, project_id=workspace_id
             )
+            if workspace_id:
+                workspace.record_delivery(principal, artifact, review=result["review"]["status"],
+                                          execution=result["review"].get("execution", "not_run"))
             report = (
                 (
                     "Проект создан. "

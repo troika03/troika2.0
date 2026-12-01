@@ -22,8 +22,10 @@ class Delivery:
     expires_at: float
     created_at: float
 
+    project_id: str = ""
+
     def metadata(self, item_id: str) -> dict:
-        return {"id": item_id, "filename": self.filename, "kind": self.kind,
+        return {**({"project_id": self.project_id} if self.project_id else {}), "id": item_id, "filename": self.filename, "kind": self.kind,
                 "mime_type": self.mime_type, "size": len(self.data),
                 "sha256": hashlib.sha256(self.data).hexdigest(), "created_at": self.created_at,
                 "storage": "device", "status": "awaiting_device", "expires_at": self.expires_at,
@@ -39,7 +41,7 @@ class DeviceDeliveryStore:
         self._timers: dict[str, threading.Timer] = {}
 
     def create(self, user_id: str, device_id: str, filename: str, kind: str,
-               mime_type: str, data: bytes) -> dict:
+               mime_type: str, data: bytes, *, project_id: str = "") -> dict:
         if not data or len(data) > 50 * 1024 * 1024:
             raise ValueError("invalid delivery size")
         # Project names use the same filename normalization as documents.
@@ -51,7 +53,7 @@ class DeviceDeliveryStore:
             self._purge()
             if sum(len(item.data) for item in self._items.values()) + len(data) > self.max_bytes:
                 raise ValueError("delivery capacity exceeded; retry after downloading files")
-            item = Delivery(user_id, device_id, filename, kind, mime_type, data, expires, time.time())
+            item = Delivery(user_id, device_id, filename, kind, mime_type, data, expires, time.time(), project_id)
             self._items[item_id] = item
             timer = threading.Timer(self.ttl, self._remove, args=(item_id,))
             timer.daemon = True

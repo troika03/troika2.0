@@ -66,6 +66,8 @@ public static class BackgroundIntegrationTests {
             Check(LocalFileRequest.Parse("Прочитай файл «заметка.txt».").Target == "заметка.txt", "Voice filename");
             Console.WriteLine("PASS explicit voice and text routing");
 
+            Check(CodexDevelopmentIntent.Match("Продолжим сайт Тройки", true) == "" &&
+                CodexDevelopmentIntent.Match("Исправь решение по сайту", true) == "", "Project memory stays in the shared assistant");
             Check(CodexDevelopmentIntent.Match("Сделай сайт-портфолио", false) == "new", "Normal request begins development");
             Check(CodexDevelopmentIntent.Match("Доработай мой сайт", false) == "new", "First edit can choose an existing workspace");
             Check(CodexDevelopmentIntent.Match("Добавь форму связи", true) == "continue" &&

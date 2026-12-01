@@ -1225,6 +1225,18 @@ class AccessRegistry:
                     "SELECT id, name, summary, status, is_active, created_at, updated_at "
                     "FROM troika_projects WHERE user_id = ? ORDER BY created_at, id",
                 ),
+                "project_aliases": (
+                    "troika_project_aliases",
+                    "SELECT a.* FROM troika_project_aliases a JOIN troika_projects p ON a.project_id=p.id WHERE p.user_id=?",
+                ),
+                "decision_versions": (
+                    "troika_decision_versions",
+                    "SELECT v.* FROM troika_decision_versions v JOIN troika_project_notes n ON n.id=v.note_id WHERE n.user_id=? ORDER BY v.id",
+                ),
+                "project_results": (
+                    "troika_project_results",
+                    "SELECT r.* FROM troika_project_results r JOIN troika_projects p ON p.id=r.project_id WHERE p.user_id=? ORDER BY r.created_at",
+                ),
                 "tasks": (
                     "troika_project_tasks",
                     "SELECT id, project_id, title, details, status, due_at, action_mode, "

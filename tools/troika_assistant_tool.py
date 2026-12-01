@@ -40,29 +40,57 @@ def _handle(args: dict[str, Any], **_: Any) -> str:
         return json.dumps({"ok": False, "error": "product_identity_required"})
     principal, store, memory_store = resolved
     action = str(args.get("action") or "").strip()
+    channel = get_session_env("TROIKA_PROJECT_CHANNEL", "")
+    pinned = get_session_env("TROIKA_PROJECT_ID", "")
+    project_id = args.get("project_id") or pinned or None
     try:
+        if channel and action in {"note_add", "note_list", "task_add", "task_list", "task_update", "project_alias", "decision_update", "decision_delete", "memory_move"}:
+            if not project_id:
+                raise ValueError("Уточните проект перед действием.")
+            if pinned and pinned != project_id:
+                raise ValueError("Проект действия отличается от проекта запроса.")
         if action == "project_create":
             result: object = store.create_project(
                 principal, name=args.get("name"), summary=args.get("summary", ""),
             ).to_dict()
+            if channel:
+                store.bind_project(principal, channel, result["id"])
+        elif action == "project_alias":
+            result = store.add_alias(principal, project_id, args.get("name"))
         elif action == "project_list":
             result = [item.to_dict() for item in store.list_projects(principal)]
         elif action == "project_activate":
-            result = store.set_active_project(principal, args.get("project_id")).to_dict()
+            if channel and not project_id:
+                raise ValueError("Уточните проект.")
+            result = (store.bind_project(principal, channel, project_id) if channel and project_id
+                      else store.set_active_project(principal, args.get("project_id"))).to_dict()
+        elif action in {"decision_update", "decision_delete"}:
+            if channel and get_session_env("TROIKA_PROJECT_EXPLICIT_CHANGE", "") != "1":
+                raise ValueError("Изменяйте решения только по явной просьбе пользователя.")
+            result = store.change_decision(principal, project_id, args.get("note_id"), source=channel,
+                                           content=args.get("content"), delete=action == "decision_delete")
+        elif action == "memory_move":
+            if not args.get("memory_id") or get_session_env("TROIKA_PROJECT_MOVE", "") != "1":
+                raise ValueError("Подтвердите перенос записи из общей памяти в конкретный проект.")
+            result = store.save_decision(principal, project_id, None, source=channel, move_memory_id=args.get("memory_id"))
+        elif project_id and (action == "memory_add" or (action == "note_add" and args.get("note_kind") == "decision")):
+            if channel and get_session_env("TROIKA_PROJECT_EXPLICIT_SAVE", "") != "1":
+                raise ValueError("Предложите пользователю подтвердить формулировку решения.")
+            result = store.save_decision(principal, project_id, args.get("content"), source=channel)
         elif action == "note_add":
             result = store.add_note(
                 principal,
-                project_id=args.get("project_id"),
+                project_id=project_id,
                 kind=args.get("note_kind", "context"),
                 content=args.get("content"),
                 idempotency_key=args.get("idempotency_key"),
             )
         elif action == "note_list":
-            result = store.list_notes(principal, project_id=args.get("project_id"))
+            result = store.list_notes(principal, project_id=project_id)
         elif action == "task_add":
             result = store.create_task(
                 principal,
-                project_id=args.get("project_id"),
+                project_id=project_id,
                 title=args.get("title"),
                 details=args.get("details", ""),
                 due_at=args.get("due_at"),
@@ -75,13 +103,13 @@ def _handle(args: dict[str, Any], **_: Any) -> str:
                 item.to_dict()
                 for item in store.list_tasks(
                     principal,
-                    project_id=args.get("project_id"),
+                    project_id=project_id,
                     include_closed=args.get("include_closed", False),
                 )
             ]
         elif action == "task_update":
             result = store.update_task(
-                principal, args.get("task_id"), status=args.get("status")
+                principal, args.get("task_id"), status=args.get("status"), project_id=project_id
             ).to_dict()
         elif action == "memory_add":
             result = memory_store.create_memory(
@@ -127,7 +155,7 @@ def _handle(args: dict[str, Any], **_: Any) -> str:
                 title=title,
                 body=args.get("body") or f"Напоминание: {title}.",
                 reason=args.get("reason") or "Пользователь явно попросил это напоминание.",
-                project_id=args.get("project_id"),
+                project_id=project_id,
                 task_id=args.get("task_id"),
                 available_at=args.get("due_at"),
                 requires_approval=False,
@@ -150,7 +178,7 @@ def _handle(args: dict[str, Any], **_: Any) -> str:
                 title=args.get("title"),
                 body=args.get("body"),
                 reason=args.get("reason"),
-                project_id=args.get("project_id"),
+                project_id=project_id,
                 task_id=args.get("task_id"),
                 available_at=args.get("due_at"),
                 requires_approval=args.get("requires_approval", False),
@@ -180,6 +208,10 @@ SCHEMA = {
     "description": (
         "Persist the user's private memory, projects, notes, tasks, reminders, and concrete follow-ups. "
         "Use when the user says to remember something for a project, add work, or remind later. "
+        "A bound request saves decisions to its project. State the saved scope. Ask to confirm uncertain inferences. "
+        "Use project_alias for a user-supplied nickname. To explicitly change or delete a project decision, "
+        "use note_list then decision_update or decision_delete with note_id. memory_move requires an explicit "
+        "user request naming the general memory and its target project. "
         "Use memory_add for a durable personal fact, preference, or communication rule only when "
         "the user explicitly asks to remember it or clearly confirms it. Use memory_update or "
         "memory_delete only for an explicit change to an existing memory. Never store passwords, "
@@ -195,16 +227,18 @@ SCHEMA = {
             "action": {
                 "type": "string",
                 "enum": [
-                    "project_create", "project_list", "project_activate",
+                    "project_create", "project_list", "project_activate", "project_alias",
                     "note_add", "note_list", "task_add", "task_list",
+                    "decision_update", "decision_delete", "memory_move",
                     "task_update", "memory_add", "memory_list", "memory_update",
                     "memory_delete", "follow_up_schedule",
                 ],
             },
-            "project_id": {"type": "string", "description": "Omit to use active project."},
+            "project_id": {"type": "string", "description": "Omit to use the project resolved for this request."},
             "name": {"type": "string"},
             "summary": {"type": "string"},
             "note_kind": {"type": "string", "enum": ["idea", "decision", "context"]},
+            "note_id": {"type": "string"},
             "memory_id": {"type": "string"},
             "memory_kind": {
                 "type": "string",

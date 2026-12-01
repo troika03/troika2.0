@@ -1278,7 +1278,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
             return None
         return request.get("troika_product_principal")
 
-    def _prepare_product_conversation(self, request, session_id, message, history):
+    def _prepare_product_conversation(self, request, session_id, message, history, *, project_changed=False):
         """Keep a stable account timeline while rotating the active context."""
         principal = self._product_principal(request)
         if principal is None:
@@ -1286,7 +1286,8 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         from troika_product.conversation_sessions import ConversationSessions, conversation_only
         # Rotation needs the original-history reader. Legacy profiles with
         # compact context disabled retain their complete replay behavior.
-        if not self._product_resource_enabled or not self._product_resource_config.get("product_compact_context_enabled", False):
+        compact = self._product_resource_enabled and self._product_resource_config.get("product_compact_context_enabled", False)
+        if not compact and not project_changed:
             db = self._ensure_session_db()
             if db is not None:
                 # Hermes compression continues a conversation under a child ID.
@@ -1301,7 +1302,8 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
             raise RuntimeError("conversation storage unavailable")
         effective_id, history, reason = ConversationSessions(
             self._access_registry, db
-        ).resolve(principal, session_id, message, history)
+        ).resolve(principal, session_id, message, history,
+                  force_reason="project_changed" if project_changed else None)
         if reason:
             self._record_product_audit(request, "session.rotated", session_id=effective_id,
                                        details={"reason": reason})
@@ -1344,7 +1346,49 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 self._request_audit_log_suffix(request),
             )
 
-    def _assistant_context(self, request: "web.Request", *, user_message: object = "") -> str:
+    def _resolve_project_turn(self, request, session_id, message):
+        principal = self._product_principal(request)
+        if principal is None or self._proactive_store is None:
+            return None
+        from troika_product.capabilities import CapabilityStore
+        if not CapabilityStore(self._access_registry).preferences(principal)["assistant"]:
+            from troika_product.project_conversations import ProjectTurn
+            return ProjectTurn(session_id)
+        return self._proactive_store.project_turn(principal, session_id, message)
+
+    def _project_turn_reply(self, request, session_id, turn, history):
+        if turn is None:
+            return None
+        principal = self._product_principal(request)
+        if not history and turn.project_id and not turn.switched and "запомни" in turn.message.casefold():
+            db = self._ensure_session_db()
+            if db is not None:
+                history = db.get_messages_as_conversation(session_id)
+        if self._memory_store is not None:
+            from troika_product.project_decisions import handle_decision
+            turn = handle_decision(self._proactive_store, self._memory_store, principal, turn, history)
+        if not turn.reply:
+            from dataclasses import replace
+            if re.fullmatch(r"(?:какие у меня проекты|мои проекты|покажи проекты)[?!.]*", turn.message.strip(), re.I):
+                names = [p.name for p in self._proactive_store.list_projects(principal)]
+                return replace(turn, reply=", ".join(names) if names else "У вас пока нет проектов.")
+            if turn.project_id and re.match(r"^(?:что решили|что осталось|что дальше|какой следующий шаг|переключись на|продолж(?:им|ай)\b)", turn.message.strip(), re.I):
+                card = self._proactive_store.card(principal, turn.project_id)
+                # Multi-part work requests must still reach the agent.
+                if not re.search(r"[,;]|\b(?:сделай|создай|подготовь|напиши|добавь|и)\b", turn.message, re.I):
+                    return replace(turn, reply=card["name"] + "\n" + self._proactive_store.describe_card(card, concise=True))
+        return turn
+
+    def _project_reply(self, session_id, message, reply):
+        db = self._ensure_session_db()
+        if db is None:
+            raise RuntimeError("conversation storage unavailable")
+        db.create_session(session_id, source="api_server")
+        db.append_message(session_id, "user", message)
+        db.append_message(session_id, "assistant", reply)
+        return {"final_response": reply, "session_id": session_id}, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    def _assistant_context(self, request: "web.Request", *, user_message: object = "", turn=None) -> str:
         """Load bounded private and local-time context for this user only."""
         principal = self._product_principal(request)
         if principal is None:
@@ -1361,10 +1405,12 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 continue
             try:
                 if label == "memory":
-                    saved = store.capture(principal, user_message)
+                    saved = [] if turn and (turn.project_id or turn.reply) else store.capture(principal, user_message)
                     if saved:
                         self._record_product_audit(request, "memory.automatic_saved", details={"count": len(saved)})
                     context = store.assistant_context(principal, query=user_message, compact=True) if self._product_resource_config.get("product_compact_context_enabled", False) else store.assistant_context(principal, query=user_message)
+                elif turn is not None:
+                    context = store.assistant_context(principal, project_id=turn.project_id, query=user_message)
                 else:
                     context = store.assistant_context(principal, query=user_message, compact=True) if self._product_resource_config.get("product_compact_context_enabled", False) else store.assistant_context(principal)
             except PermissionError:
@@ -3085,7 +3131,18 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 _openai_error("Assistant workspace is unavailable"),
                 status=503 if self._product_auth_enabled else 404,
             )
+        channel = request.headers.get("X-Hermes-Session-Id")
+        if channel:
+            denied = self._authorize_product_session(request, channel, claim=True)
+            if denied is not None:
+                return denied
         return principal
+
+    def _workspace_project(self, request, principal, explicit=None):
+        channel = request.headers.get("X-Hermes-Session-Id")
+        if explicit or not channel:
+            return explicit
+        return self._proactive_store.selected_project(principal, channel)
 
     async def _handle_assistant_projects(self, request: "web.Request") -> "web.Response":
         resolved = self._require_proactive_principal(request)
@@ -3099,16 +3156,31 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 item = self._proactive_store.create_project(
                     resolved, name=body.get("name"), summary=body.get("summary", "")
                 )
-                payload = {"project": item.to_dict()}
+                selected = item.to_dict()
+                channel = request.headers.get("X-Hermes-Session-Id")
+                if channel:
+                    self._proactive_store.bind_project(resolved, channel, item.id)
+                    selected["is_active"] = True
+                payload = {"project": selected}
                 status = 201
             else:
-                items = self._proactive_store.list_projects(resolved)
-                payload = {"projects": [item.to_dict() for item in items]}
+                if request.query.get("card"):
+                    card = self._proactive_store.card(resolved, request.query["card"])
+                    payload = {"project": card, "description": self._proactive_store.describe_card(card)}
+                else:
+                    selected = self._workspace_project(request, resolved)
+                    projects = [item.to_dict() for item in self._proactive_store.list_projects(resolved)]
+                    if selected:
+                        for project in projects:
+                            project["is_active"] = project["id"] == selected
+                    payload = {"projects": projects}
                 status = 200
         except (ValueError, TypeError, UnicodeError):
             return web.json_response(
                 _openai_error("Invalid project", code="invalid_project"), status=400
             )
+        except LookupError:
+            return web.json_response(_openai_error("Project not found"), status=404)
         except PermissionError:
             return web.json_response(_openai_error("Product authentication is required"), status=401)
         except Exception:
@@ -3121,9 +3193,10 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         if isinstance(resolved, web.Response):
             return resolved
         try:
-            item = self._proactive_store.set_active_project(
-                resolved, request.match_info.get("project_id", "")
-            )
+            project_id = request.match_info.get("project_id", "")
+            channel = request.headers.get("X-Hermes-Session-Id")
+            item = (self._proactive_store.bind_project(resolved, channel, project_id) if channel else
+                    self._proactive_store.set_active_project(resolved, project_id))
         except LookupError:
             return web.json_response(_openai_error("Project not found"), status=404)
         except (ValueError, TypeError):
@@ -3143,7 +3216,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                     raise ValueError("body must be an object")
                 item = self._proactive_store.create_task(
                     resolved,
-                    project_id=body.get("project_id"), title=body.get("title"),
+                    project_id=self._workspace_project(request, resolved, body.get("project_id")), title=body.get("title"),
                     details=body.get("details", ""), due_at=body.get("due_at"),
                     action_mode=body.get("action_mode", "remind"),
                     action_summary=body.get("action_summary", ""),
@@ -3154,7 +3227,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
             else:
                 items = self._proactive_store.list_tasks(
                     resolved,
-                    project_id=request.query.get("project_id"),
+                    project_id=self._workspace_project(request, resolved, request.query.get("project_id")),
                     include_closed=request.query.get("include_closed", "false").lower() == "true",
                 )
                 payload = {"tasks": [item.to_dict() for item in items]}
@@ -3199,7 +3272,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 if not isinstance(body, dict):
                     raise ValueError("body must be an object")
                 item = self._proactive_store.add_note(
-                    resolved, project_id=body.get("project_id"),
+                    resolved, project_id=self._workspace_project(request, resolved, body.get("project_id")),
                     kind=body.get("kind", "context"), content=body.get("content"),
                     idempotency_key=request.headers.get("Idempotency-Key"),
                 )
@@ -3207,7 +3280,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 status = 201
             else:
                 items = self._proactive_store.list_notes(
-                    resolved, project_id=request.query.get("project_id")
+                    resolved, project_id=self._workspace_project(request, resolved, request.query.get("project_id"))
                 )
                 payload = {"notes": items}
                 status = 200
@@ -3339,6 +3412,8 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         if item is None:
             return web.json_response(_openai_error("File expired or unavailable"), status=404)
         if request.method == "POST":
+            if item.project_id:
+                self._proactive_store.receive_delivery(principal, item_id)
             device_deliveries.acknowledge(item_id, principal.user_id, principal.device_id)
             return web.json_response({"ok": True})
         return web.Response(body=item.data, content_type=item.mime_type,
@@ -4151,16 +4226,19 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         if session_auth_err:
             return session_auth_err
 
+        memory_input = user_message if conversation_messages[-1].get("role") == "user" else ""
+        project_turn = self._resolve_project_turn(request, session_id, memory_input)
         session_id, history = self._prepare_product_conversation(
-            request, session_id, user_message, history
+            request, session_id, user_message, history,
+            project_changed=bool(project_turn and project_turn.switched),
         )
 
         quota_err = self._consume_product_request_quota(request)
         if quota_err:
             return quota_err
         if product_principal is not None:
-            memory_input = user_message if conversation_messages[-1].get("role") == "user" else ""
-            private_project_context = self._assistant_context(request, user_message=memory_input)
+            project_turn = self._project_turn_reply(request, session_id, project_turn, history)
+            private_project_context = self._assistant_context(request, user_message=memory_input, turn=project_turn)
             if private_project_context:
                 system_prompt = (system_prompt or "") + "\n\n" + private_project_context
         usage = request.get("troika_usage")
@@ -4264,6 +4342,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 agent_ref=agent_ref,
                 gateway_session_key=gateway_session_key,
                 product_principal=product_principal,
+                project_turn=project_turn,
                 delivery_mode=delivery_mode,
             ))
             # Ensure SSE drain loops can terminate without relying on polling
@@ -4285,11 +4364,14 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 session_id=session_id,
                 gateway_session_key=gateway_session_key,
                 product_principal=product_principal,
+                project_turn=project_turn,
                 delivery_mode=delivery_mode,
             )
 
         idempotency_key = request.headers.get("Idempotency-Key")
         if idempotency_key:
+            if product_principal:
+                idempotency_key = (product_principal.user_id, session_id, idempotency_key)
             fp = _make_request_fingerprint(body, keys=["model", "messages", "tools", "tool_choice", "stream", "artifact_delivery"])
             try:
                 result, usage = await _idem_cache.get_or_set(idempotency_key, fp, _compute_completion)
@@ -5840,6 +5922,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         gateway_session_key: Optional[str] = None,
         product_principal: Optional[Any] = None,
         delivery_mode: str = "server",
+        project_turn=None,
     ) -> tuple:
         """
         Create an agent and run a conversation in a thread executor.
@@ -5854,6 +5937,13 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         """
         loop = asyncio.get_running_loop()
 
+        if project_turn and project_turn.reply:
+            result = self._project_reply(session_id, user_message, project_turn.reply)
+            if stream_delta_callback:
+                stream_delta_callback(project_turn.reply)
+            return result
+        if project_turn and project_turn.message:
+            user_message = project_turn.message
         @self._resource_call_scope(product_principal, str(uuid.uuid4()))
         def _run_in_scope():
             from gateway.session_context import (
@@ -5866,6 +5956,10 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 # Product identity is derived from the accepted bearer token,
                 # never from model arguments or caller-controlled headers.
                 # ContextVars propagate into parallel tool workers.
+                if project_turn:
+                    for key, value in project_turn.tool_scope().items():
+                        set_session_override(key, value)
+                        product_override_names.append(key)
                 set_session_override("TROIKA_PRODUCT_MODE", "1")
                 set_session_override("TROIKA_PRODUCT_PLAN", self._access_registry.subscription_summary(product_principal)["plan"])
                 set_session_override("TROIKA_PRODUCT_DELIVERY_MODE", delivery_mode)
@@ -6253,9 +6347,16 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         if session_auth_err:
             return session_auth_err
 
+        memory_input = user_message if (
+            isinstance(raw_input, str)
+            or (isinstance(raw_input, list) and raw_input[-1].get("role", "user") == "user")
+        ) else ""
+        project_turn = None
         if computer_run is None:
+            project_turn = self._resolve_project_turn(request, str(session_id), memory_input)
             session_id, conversation_history = self._prepare_product_conversation(
-                request, str(session_id), user_message, conversation_history
+                request, str(session_id), user_message, conversation_history,
+                project_changed=bool(project_turn and project_turn.switched),
             )
 
         quota_err = self._consume_product_request_quota(request)
@@ -6277,12 +6378,9 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
             )
 
         approval_session_key = run_id if computer_run is not None else gateway_session_key or session_id or run_id
-        memory_input = user_message if (
-            isinstance(raw_input, str)
-            or (isinstance(raw_input, list) and raw_input[-1].get("role", "user") == "user")
-        ) else ""
+        project_turn = self._project_turn_reply(request, session_id, project_turn, conversation_history)
         private_project_context = (
-            self._assistant_context(request, user_message=memory_input) if computer_run is None else None
+            self._assistant_context(request, user_message=memory_input, turn=project_turn) if computer_run is None else None
         )
         ephemeral_system_prompt = instructions
         if computer_run is not None:
@@ -6498,6 +6596,10 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                             product_override_names.append(
                                 "TROIKA_PRODUCT_WORKSPACE_ROOT"
                             )
+                        if project_turn:
+                            for key, value in project_turn.tool_scope().items():
+                                set_session_override(key, value)
+                                product_override_names.append(key)
                         product_stream = None
                         stream_callback = None
                         if computer_run is None:
@@ -6519,7 +6621,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                             register_gateway_notify(approval_session_key, _approval_notify)
                             model_input = (
                                 {"user_message": computer_run.model_input(user_message), "persist_user_message": user_message}
-                                if windows_model_lab else {"user_message": user_message}
+                                if windows_model_lab else {"user_message": project_turn.message if project_turn and project_turn.message else user_message}
                             )
                             r = agent.run_conversation(
                                 **model_input,
@@ -6561,7 +6663,10 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                         product_stream.finish_result(result)
                     return result, usage
 
-                result, usage = await asyncio.get_running_loop().run_in_executor(None, _run_sync)
+                if project_turn and project_turn.reply:
+                    result, usage = self._project_reply(session_id, user_message, project_turn.reply)
+                else:
+                    result, usage = await asyncio.get_running_loop().run_in_executor(None, _run_sync)
                 # Check for structured failure (non-retryable client errors like
                 # 401/400 return failed=True instead of raising, so the except
                 # block below never fires — issue #15561).
