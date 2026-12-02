@@ -38,12 +38,13 @@ Keep this file outside Git and preserve it during upgrades. The SearXNG image
 is pinned by digest. Review and test a new digest before updating it.
 
 `config.yaml` is mounted read-only into the API as `/opt/troika/config.yaml`.
-The ordinary hosted agent and the Pro reserve use `nvidia/nemotron-3.5-lightning:free`, with
-reasoning disabled and both fallback chains empty. Recheck the full OpenRouter
-price map and text/tool capabilities before replacing this model; a classifier
-is not a conversational agent. Keep the exact model's zero-price accounting entry
-in `platforms.api_server.extra.product_resource_prices` alongside `model.default`.
-The `openrouter/free` entry remains available for the separate development route.
+Hosted Pro conversations use `anthropic/claude-haiku-5.5`, with reasoning disabled
+and an 8,192-token output cap per model call.
+The Free and Plus model, `nvidia/nemotron-3.5-lightning:free`, is also the Pro
+fallback. Keep both models in `platforms.api_server.extra.product_resource_prices`.
+The Haiku coefficients use OpenRouter's standard rates at the approved accounting
+rate of 138 RUB/USD. OpenRouter charges a higher tier for prompts of 100K tokens
+or more. The separate development route continues to use `openrouter/free`.
 
 `resource-beta.yaml` is a reference fragment, not an automatically imported file.
 When enabling its settings, merge them into the existing

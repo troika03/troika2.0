@@ -3,6 +3,7 @@ model:
   default: nvidia/nemotron-3.5-lightning:free
   provider: openrouter
   base_url: https://openrouter.ai/api/v1
+  max_tokens: 8192
 
 # A failed free request must not activate a paid provider or legacy fallback.
 fallback_providers: []
@@ -38,7 +39,18 @@ platforms:
     enabled: true
     extra:
       product_voice_enabled: true
+      product_pro_model: anthropic/claude-haiku-5.5
       product_resource_prices:
+        anthropic/claude-haiku-5.5:
+          provider: openrouter
+          version: pro-haiku-5-5-2026-12-02
+          premium: true
+          input_rub: 13.8
+          output_rub: 69
+          cache_read_rub: 1.38
+          cache_write_rub: 17.25
+          default_output_tokens: 8192
+          maximum_output_tokens: 65536
         openrouter/free:
           provider: openrouter
           version: free-development-2026-11-24
