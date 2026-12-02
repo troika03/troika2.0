@@ -214,6 +214,9 @@ class DevelopmentTeam(DevelopmentAgent):
         self._checks_resolved = checker is not None
         self.verified_pages = {}
         self.checkpoint_sources = {}
+        # Only the latest generated file stays in this task's RAM. It never
+        # enters checkpoints, and rendering every page reuses identical pixels.
+        self._prepared_document = None
 
     def verification_checks(self):
         if not self._checks_resolved:
@@ -461,24 +464,47 @@ class DevelopmentTeam(DevelopmentAgent):
                 if result["output_kind"] == "pptx":
                     renderer.update(
                         aspect_ratio="16:9",
+                        background="selected per slide",
+                        text="color and size selected per element",
+                        unsupported=["custom fonts", "arbitrary image URLs or files"],
                         layouts={
+                            "custom": "position editable text, shapes and generated pictures on a 1280×720 canvas",
                             "cover": "large title near the middle, short subtitle below",
                             "content": "top left title, short text below",
                             "split": "top left title, text split into two columns",
                             "statement": "top left title, large first statement below",
+                            "process": "2-6 ordered steps with label and short description",
+                            "timeline": "2-6 stages with supplied dates/periods in value",
+                            "comparison": "2-3 alternatives with label and short description",
+                            "metrics": "1-4 supplied numeric values with labels and context",
+                            "chart": "editable bar, column or line chart from supplied numeric data",
+                            "image": "generated picture at left, short text at right; no text overlay",
+                            "image_cover": "white title/text area at left, generated picture at right",
                         },
                         title_pt=28,
                         body_pt=21,
+                        items={"fields": ["label", "description", "value"],
+                               "required": ["label"],
+                               "value_required_for": ["timeline", "metrics"]},
+                        chart={"types": ["bar", "column", "line"],
+                               "fields": ["type", "categories", "series", "unit", "source"],
+                               "series_fields": ["name", "values"],
+                               "categories": "2-8 distinct short labels",
+                               "series": "1-3 numeric series, one value per category",
+                               "data": "Only supplied or verified numbers; never invent data"},
+                        image={"fields": ["prompt", "alt"],
+                               "generation": "Original generated pixels from an approved configured service only",
+                               "inputs": "No image URLs, filesystem paths or base64 in model output"},
                     )
-                    renderer["editable"].append("layout")
+                    renderer["editable"].extend(["layout", "background", "elements", "items", "chart"])
                 else:
                     renderer.update(page="A4", body_pt=11, paragraph_spacing="fixed")
             previous_design = self.design if self.resume_state else None
             self.design = previous_design or super().ask(
                 "Сам выбери выразительный, подходящий задаче дизайн без изображения образца. "
                 "Для сайта опиши сетку, типографику, ритм, состояния, адаптацию и уместную анимацию; "
-                "для приложения — сценарии и доступность; для документов — спокойную профессиональную "
-                "вёрстку, белый фон и тёмный текст. Не применяй один неоновый шаблон ко всем задачам. "
+                "для приложения — сценарии и доступность; для DOCX — спокойную профессиональную вёрстку; "
+                "для PPTX — палитру под тему, иллюстрации и разные композиции по смыслу слайдов. "
                 "У сайта выбери один запоминающийся элемент, связанный с предметом. "
                 "palette задаёт 4–6 конкретных hex-цветов, typography — 1–2 шрифта с ролями и размерами. "
                 "Пустые градиенты вместо содержательных изображений и одинаковые карточки для всех "
@@ -486,11 +512,9 @@ class DevelopmentTeam(DevelopmentAgent):
                 "текста или создаваемую кодом иллюстрацию по теме. Проверь план на шаблонность. "
                 "Навигация должна помещаться на телефоне, фокус клавиатуры виден, reduced motion соблюдён. "
                 "Текст кнопок и результата описывает фактическое действие, без ложной отправки или обещаний. "
-                "Если дан renderer, проектируй только в его возможностях: не обещай другие шрифты, "
-                "иконки, точные координаты, схемы или композиции, которые он не поддерживает. "
+                "Если дан renderer, проектируй в его возможностях и используй доступные ему элементы. "
                 "Запрошенные пользователем возможности за пределами renderer явно отрази как ограничение, "
-                "не объявляй их выполненными. Для PPTX выбирай поддерживаемую композицию каждого слайда "
-                "и краткий текст по смыслу, без выдуманных требований к сантиметрам. "
+                "не объявляй их выполненными. Для PPTX используй свободную композицию и краткий текст. "
                 "Верни JSON с direction, audience, typography, palette, layout, interaction, review_criteria. "
                 "Это конкретная спецификация для разработчиков, а не рассуждения.",
                 {"task": data["task"], "plan": result, "design_task": True, "renderer": renderer},
@@ -767,6 +791,8 @@ class DevelopmentTeam(DevelopmentAgent):
             self.pool.shutdown(wait=True, cancel_futures=True)
 
     def create_document(self, task, plan):
+        from troika_product.context_guidance import PRESENTATION_DESIGN_GUIDANCE
+
         kind = plan["output_kind"]
         args, report = {}, None
         if self.resume_state:
@@ -801,12 +827,19 @@ class DevelopmentTeam(DevelopmentAgent):
                 for item in items:
                     if (
                         not isinstance(item, dict)
-                        or not isinstance(item.get("body"), str)
                         or not isinstance(
                             item.get("title" if kind == "pptx" else "heading"), str
                         )
-                        or not isinstance(item.get("bullets"), list)
-                        or not all(isinstance(b, str) for b in item["bullets"])
+                    ):
+                        raise ValueError("Invalid document section")
+                    # Visual slides carry structured items/chart data instead of text.
+                    # The actual renderer below validates their bounds and geometry.
+                    body = item.get("body", "") if kind == "pptx" else item.get("body")
+                    bullets = item.get("bullets", []) if kind == "pptx" else item.get("bullets")
+                    if (
+                        not isinstance(body, str)
+                        or not isinstance(bullets, list)
+                        or not all(isinstance(b, str) for b in bullets)
                     ):
                         raise ValueError("Invalid document section")
                 _paths({"content.json": json.dumps(value, ensure_ascii=False)})
@@ -816,14 +849,40 @@ class DevelopmentTeam(DevelopmentAgent):
                 )
 
                 render_args = self.document_args(kind, value)
-                (generate_pptx if kind == "pptx" else generate_docx)(render_args)
+                if kind == "pptx":
+                    from troika_product.presentation_design import validate_presentation_args
+
+                    slides = validate_presentation_args(render_args)
+                    if not any("image" in slide for slide in slides):
+                        generate_pptx(render_args)
+                else:
+                    generate_docx(render_args)
 
             if not args or attempt:
+                design_guidance = PRESENTATION_DESIGN_GUIDANCE if kind == "pptx" else ""
                 args = super().ask(
                     "Создай законченное содержание по задаче и дизайн-спецификации. "
-                    "Для презентации верни title и slides: title, body, bullets. "
+                    "Для презентации верни title и slides: title и layout у каждого слайда. "
+                    f"{design_guidance}"
                     "Для каждого слайда выбери layout: cover для титула, content для содержания, "
-                    "split для двух сопоставимых групп, statement для одной ключевой мысли. "
+                    "split для двух текстовых групп, statement для одной ключевой мысли, "
+                    "process для 2–6 этапов, timeline для 2–6 этапов с известными датами, "
+                    "comparison для 2–3 альтернатив, metrics для 1–4 подтверждённых показателей, "
+                    "chart для редактируемой диаграммы с реальными числовыми данными. "
+                    "Если уместно оригинальное изображение по задаче, выбери image (картинка слева, короткий текст справа) "
+                    "или image_cover (белая область с заголовком слева, картинка справа), "
+                    "передай image: prompt (визуальное описание до1200 знаков) и alt (до180), body до320 знаков. "
+                    "Изображение создаёт настроенный сервис с отдельным разрешённым бюджетом; "
+                    "не используй стоковые ссылки, пути, base64, заглушки или текст поверх картинки. "
+                    "Для process/timeline/comparison/metrics передавай items: label (до56 знаков), "
+                    "description (до180), value (до32); для timeline value содержит известную дату/период, "
+                    "для metrics — подтверждённое числовое значение. Для chart передавай chart: "
+                    "type=bar/column/line, categories (2–8 коротких уникальных подписей), "
+                    "series (1–3 объекта name и values; число значений совпадает с categories), "
+                    "при необходимости unit и source. Не выдумывай числа или источники ради оформления. "
+                    "Визуальные слайды используют items или chart без body/content/bullets. "
+                    "Текстовые слайды используют body и bullets. "
+                    "Неиспользуемые description/value у items, unit/source у chart передавай пустой строкой. "
                     "Выбирай композицию по смыслу, избегай одинаковых слайдов. "
                     "slides содержит все слайды, включая титульный при необходимости. "
                     "Соблюдай запрошенное число слайдов. Если пользователь ограничил строки, "
@@ -944,6 +1003,24 @@ class DevelopmentTeam(DevelopmentAgent):
             "review": report,
         }
 
+    def render_document(self, kind, args):
+        from troika_product.document_generation import generate_docx, generate_pptx
+        from pathlib import Path
+        import hashlib
+
+        self.guard()
+        renderer = Path(__file__).with_name("document_generation.py").read_bytes()
+        if kind == "pptx":
+            renderer += Path(__file__).with_name("presentation_design.py").read_bytes()
+        key = hashlib.sha256(json.dumps([kind, args], sort_keys=True, ensure_ascii=False).encode() + renderer).hexdigest()
+        cached = self._prepared_document
+        if cached is None or cached[0] != key:
+            data = (generate_pptx(args, cancelled=self.cancelled) if kind == "pptx"
+                    else generate_docx(args))
+            self.guard()
+            self._prepared_document = (key, data)
+        return self._prepared_document[1]
+
     def review_document(self, task, kind, args, source):
         from troika_product.development_verification import visual_review
         from troika_product import document_generation
@@ -951,13 +1028,27 @@ class DevelopmentTeam(DevelopmentAgent):
         from pathlib import Path
 
         checks = self.verification_checks()
+        render_args = self.document_args(kind, args)
+        has_images = False
+        if kind == "pptx":
+            from troika_product.presentation_design import validate_presentation_args
+
+            has_images = any("image" in slide for slide in validate_presentation_args(render_args))
+        payload = self.render_document(kind, render_args) if has_images else None
+        renderer_sources = [Path(document_generation.__file__)]
+        if kind == "pptx":
+            from troika_product import presentation_design
+
+            renderer_sources.append(Path(presentation_design.__file__))
+        renderer_digest = hashlib.sha256()
+        for renderer_source in renderer_sources:
+            renderer_digest.update(renderer_source.read_bytes())
         key = hashlib.sha256(
             (
                 json.dumps([kind, args], sort_keys=True, ensure_ascii=False)
                 + getattr(checks, "version", "")
-                + hashlib.sha256(
-                    Path(document_generation.__file__).read_bytes()
-                ).hexdigest()
+                + renderer_digest.hexdigest()
+                + (hashlib.sha256(payload).hexdigest() if payload is not None else "")
             ).encode()
         ).hexdigest()
         page = 1
@@ -978,9 +1069,8 @@ class DevelopmentTeam(DevelopmentAgent):
                 else None
             )
             if cached is None:
-                rendered = checks.document(
-                    kind, self.document_args(kind, args), page_start=page
-                )
+                rendered = checks.document(kind, render_args, page_start=page,
+                                           **({"data": payload} if payload is not None else {}))
                 self.guard()
                 visual = visual_review(
                     self, task, self.design, rendered, ["content.json"]
@@ -1010,8 +1100,11 @@ class DevelopmentTeam(DevelopmentAgent):
         key = "slides" if kind == "pptx" else "sections"
         items = []
         for item in value[key]:
-            body = item["body"]
-            bullets = item["bullets"]
+            if kind == "pptx" and item.get("layout") == "custom":
+                items.append(item.copy())
+                continue
+            body = item.get("body", item.get("content", "")) if kind == "pptx" else item["body"]
+            bullets = item.get("bullets", []) if kind == "pptx" else item["bullets"]
             combined = "\n".join(([body] if body else []) + bullets)
             items.append({**item, "content": combined, "body": combined, "bullets": []})
         return {"title": value["title"], key: items, "include_cover": False}

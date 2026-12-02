@@ -92,19 +92,59 @@ def response_format(messages: list[dict]) -> dict:
         )
     elif "document_task" in data:
         if data["document_task"] == "pptx":
+            from troika_product.presentation_design import CUSTOM_SLIDE_SCHEMAS
+
+            title = {"type": "string", "minLength": 1, "maxLength": 120}
+            text_slide = _object_schema({
+                "title": title,
+                "body": {"type": "string", "maxLength": 2000},
+                "bullets": {"type": "array", "maxItems": 6,
+                            "items": {"type": "string", "minLength": 1, "maxLength": 500}},
+                "layout": {"type": "string", "enum": ["cover", "content", "split", "statement"]},
+            })
+            visual_slide = _object_schema({
+                "title": title,
+                "layout": {"type": "string", "enum": ["process", "timeline", "comparison", "metrics"]},
+                "items": {"type": "array", "minItems": 1, "maxItems": 6,
+                          "items": _object_schema({
+                              "label": {"type": "string", "minLength": 1, "maxLength": 56},
+                              "description": {"type": "string", "maxLength": 180},
+                              "value": {"type": "string", "maxLength": 32},
+                          })},
+            })
+            chart_slide = _object_schema({
+                "title": title,
+                "layout": {"type": "string", "enum": ["chart"]},
+                "chart": _object_schema({
+                    "type": {"type": "string", "enum": ["bar", "column", "line"]},
+                    "categories": {"type": "array", "minItems": 2, "maxItems": 8,
+                                   "items": {"type": "string", "minLength": 1, "maxLength": 36}},
+                    "series": {"type": "array", "minItems": 1, "maxItems": 3,
+                               "items": _object_schema({
+                                   "name": {"type": "string", "minLength": 1, "maxLength": 40},
+                                   "values": {"type": "array", "minItems": 2, "maxItems": 8,
+                                              "items": {"type": "number", "minimum": -1e12, "maximum": 1e12}},
+                               })},
+                    "unit": {"type": "string", "maxLength": 20},
+                    "source": {"type": "string", "maxLength": 120},
+                }),
+            })
+            image_slide = _object_schema({
+                "title": title,
+                "layout": {"type": "string", "enum": ["image", "image_cover"]},
+                "body": {"type": "string", "maxLength": 320},
+                "image": _object_schema({
+                    "prompt": {"type": "string", "minLength": 1, "maxLength": 1200},
+                    "alt": {"type": "string", "minLength": 1, "maxLength": 180},
+                }),
+            })
             schema = _object_schema({
-                "title": text,
+                "title": {"type": "string", "minLength": 1, "maxLength": 160},
                 "slides": {
                     "type": "array",
-                    "items": _object_schema({
-                        "title": text,
-                        "body": text,
-                        "bullets": strings,
-                        "layout": {
-                            "type": "string",
-                            "enum": ["cover", "content", "split", "statement"],
-                        },
-                    }),
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": {"anyOf": [*CUSTOM_SLIDE_SCHEMAS, text_slide, visual_slide, chart_slide, image_slide]},
                 },
             })
         else:

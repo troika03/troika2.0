@@ -13,6 +13,11 @@ from tools.registry import registry
 from troika_product.access import AccessPrincipal, AccessRegistry
 from troika_product.artifacts import ArtifactStore, safe_artifact_filename
 from troika_product.document_generation import generate_docx, generate_pdf, generate_pptx
+from troika_product.presentation_design import (
+    CUSTOM_BACKGROUND_SCHEMA,
+    CUSTOM_ELEMENTS_SCHEMA,
+    validate_presentation_visuals,
+)
 from troika_product.device_delivery import device_deliveries
 from troika_product.development import build_project
 
@@ -168,8 +173,12 @@ def _handle_pdf(args: dict[str, Any], **kwargs: Any) -> str:
 
 
 def _handle_pptx(args: dict[str, Any], **kwargs: Any) -> str:
+    def render(spec):
+        validate_presentation_visuals(spec)
+        return generate_pptx(spec)
+
     return _create_artifact(
-        args, kind="pptx", generator=generate_pptx, task_id=kwargs.get("task_id")
+        args, kind="pptx", generator=render, task_id=kwargs.get("task_id")
     )
 
 
@@ -258,23 +267,70 @@ PDF_SCHEMA = {
 
 PPTX_SCHEMA = {
     "name": "troika_create_pptx",
-    "description": "Prepare a professional PowerPoint. Updated clients save it locally; a tool receipt alone does not prove device delivery.",
+    "description": "Prepare an editable PowerPoint. Use custom slides to design original compositions with positioned text, shapes and generated pictures. Use native charts for verified data. Updated clients save the file locally.",
     "parameters": {
         "type": "object",
+        "additionalProperties": False,
         "properties": {
-            "title": {"type": "string"},
+            "title": {"type": "string", "maxLength": 160},
+            "include_cover": {"type": "boolean", "description": "Set false when you designed the cover. Defaults to false for decks with custom slides and true for older layouts."},
+            "text_only": {"type": "boolean", "description": "Use true only if the user explicitly requests a text-only deck."},
             "slides": {
                 "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
                 "items": {
                     "type": "object",
+                    "additionalProperties": False,
                     "properties": {
-                        "title": {"type": "string"},
-                        "content": {"type": "string"},
-                        "bullets": {"type": "array", "items": {"type": "string"}},
+                        "title": {"type": "string", "maxLength": 120, "description": "A short, concrete takeaway, not a generic section label."},
+                        "layout": {"type": "string", "enum": ["custom", "cover", "content", "split", "statement", "process", "timeline", "comparison", "metrics", "chart", "image", "image_cover"],
+                                   "description": "Prefer custom with background and elements for a composition designed for the topic. Use items for process/timeline/comparison/metrics, or chart for a native chart."},
+                        "background": CUSTOM_BACKGROUND_SCHEMA,
+                        "elements": CUSTOM_ELEMENTS_SCHEMA,
+                        "content": {"type": "string", "maxLength": 2000},
+                        "body": {"type": "string", "maxLength": 2000},
+                        "bullets": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 500}},
+                        "image": {
+                            "type": "object", "additionalProperties": False,
+                            "description": "Picture prompt and alt for image and image_cover layouts. For custom layouts put prompt and alt directly on the image element.",
+                            "properties": {
+                                "prompt": {"type": "string", "minLength": 1, "maxLength": 1200},
+                                "alt": {"type": "string", "minLength": 1, "maxLength": 180},
+                            },
+                            "required": ["prompt", "alt"],
+                        },
+                        "items": {
+                            "type": "array", "minItems": 1, "maxItems": 6,
+                            "description": "Process/timeline: 2-6 items; comparison: 2-3; metrics: 1-4. Timeline needs supplied period/date in value; metrics needs supplied numeric text in value. Keep labels and descriptions short.",
+                            "items": {"type": "object", "additionalProperties": False,
+                                      "properties": {"label": {"type": "string", "maxLength": 56},
+                                                     "description": {"type": "string", "maxLength": 180},
+                                                     "value": {"type": "string", "maxLength": 32}},
+                                      "required": ["label"]},
+                        },
+                        "chart": {
+                            "type": "object", "additionalProperties": False,
+                            "description": "Editable chart. Use only real numbers supplied by the user or verified sources. Never invent a series to decorate a slide. All series must match the categories.",
+                            "properties": {
+                                "type": {"type": "string", "enum": ["bar", "column", "line"]},
+                                "categories": {"type": "array", "minItems": 2, "maxItems": 8,
+                                               "items": {"type": "string", "maxLength": 36}},
+                                "series": {"type": "array", "minItems": 1, "maxItems": 3,
+                                           "items": {"type": "object", "additionalProperties": False,
+                                                     "properties": {"name": {"type": "string", "maxLength": 40},
+                                                                    "values": {"type": "array", "minItems": 2, "maxItems": 8,
+                                                                               "items": {"type": "number", "minimum": -1000000000000, "maximum": 1000000000000}}},
+                                                     "required": ["name", "values"]}},
+                                "unit": {"type": "string", "maxLength": 20},
+                                "source": {"type": "string", "maxLength": 120},
+                            },
+                            "required": ["categories", "series"],
+                        },
                     },
                 },
             },
-            "filename": {"type": "string", "description": "Filename only, without a path."},
+            "filename": {"type": "string", "maxLength": 180, "description": "Filename only, without a path."},
         },
         "required": ["title", "slides"],
     },

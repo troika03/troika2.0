@@ -125,7 +125,7 @@ def test_document_author_and_independent_verifier_preserve_paragraphs_and_bullet
             assert data["renderer"]["format"] == kind
             assert data["renderer"]["font"] == "Arial"
             if kind == "pptx":
-                assert set(data["renderer"]["layouts"]) == {"cover", "content", "split", "statement"}
+                assert "position editable text" in data["renderer"]["layouts"]["custom"]
             value = {k: "White background, readable dark type" for k in (
                 "direction", "audience", "typography", "palette", "layout", "interaction", "review_criteria")}
         elif "document_task" in data:

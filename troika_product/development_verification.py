@@ -189,10 +189,13 @@ class IsolatedChecks:
             return {"status": "not_applicable"}
         return self.request({"kind": "web", "files": sources, "entry": entries[0]})
 
-    def document(self, kind, args, *, page_start=1):
+    def document(self, kind, args, *, page_start=1, data=None):
         from troika_product.document_generation import generate_docx, generate_pptx
 
-        data = (generate_docx if kind == "docx" else generate_pptx)(args)
+        if data is None:
+            data = (generate_docx if kind == "docx" else generate_pptx)(args)
+        if not isinstance(data, bytes) or not data or len(data) > 5 * 1024 * 1024:
+            raise ValueError("Office preview payload exceeds limit")
         return self.request({
             "kind": "office",
             "format": kind,

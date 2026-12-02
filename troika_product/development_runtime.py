@@ -410,7 +410,20 @@ async def start_development_run(
             if workspace_id:
                 context.append(workspace.assistant_context(principal, project_id=workspace_id))
             instruction = "\n\n".join([task, *filter(None, context)])
-            return team.run(instruction, initial)
+            result = team.run(instruction, initial)
+            if result.get("document"):
+                from troika_product.document_generation import generate_docx, generate_pptx
+
+                document = result["document"]
+                kind = document["kind"]
+                args = DevelopmentTeam.document_args(kind, document["args"])
+                # Image generation belongs to the guarded worker, never the
+                # event loop. Delivery must use the exact file already reviewed.
+                result["_document_bytes"] = (
+                    team.render_document(kind, args) if hasattr(team, "render_document")
+                    else (generate_pptx if kind == "pptx" else generate_docx)(args)
+                )
+            return result
 
     async def run_and_close():
         try:
@@ -419,14 +432,8 @@ async def start_development_run(
                 raise InterruptedError()
             kind, mime = "zip", "application/zip"
             if result.get("document"):
-                from troika_product.document_generation import (
-                    generate_docx,
-                    generate_pptx,
-                )
-
                 kind = result["document"]["kind"]
-                args = DevelopmentTeam.document_args(kind, result["document"]["args"])
-                data = (generate_pptx if kind == "pptx" else generate_docx)(args)
+                data = result.pop("_document_bytes")
                 mime = {
                     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -553,6 +560,8 @@ async def start_development_run(
             )
         finally:
             stopped.set()
+            if hasattr(team, "_prepared_document"):
+                team._prepared_document = None
             for worker in workers.values():
                 if worker["status"] == "running":
                     worker["status"] = (

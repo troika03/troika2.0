@@ -384,8 +384,13 @@ def execute(args: dict, **kwargs: Any) -> str:
         # jsonschema is declared directly because dispatch relies on it.
         from jsonschema import Draft7Validator
         parameters = schemas[tool].get("parameters", {})
-        if not Draft7Validator(parameters).is_valid(arguments):
+        error = next(Draft7Validator(parameters).iter_errors(arguments), None)
+        if error is not None:
             payload = {"ok": False, "error": "invalid_tool_arguments"}
+            if tool == "troika_create_pptx":
+                from troika_product.presentation_design import describe_schema_error
+
+                payload["validation"] = describe_schema_error(error)
             payload["expected_arguments"] = {
                 "required": parameters.get("required", []),
                 "fields": {key: value.get("type", "any")
