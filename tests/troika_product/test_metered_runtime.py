@@ -189,6 +189,43 @@ def test_watchdog_cannot_retry_while_sent_request_is_still_pending(meter, monkey
         assert finished.wait(timeout=5)
 
 
+@pytest.mark.parametrize("reserve_status", [200, 429])
+def test_hosted_credit_refusal_tries_reserve_once(monkeypatch, reserve_status):
+    from pathlib import Path
+    import yaml
+    from tests.troika_product.test_provider_rejection import rejected
+
+    config = yaml.safe_load((Path(__file__).resolve().parents[2]
+                             / "deploy/production/config.yaml").read_text("utf-8"))
+    reserve = config["model"]["default"]
+    sdk = client(full_response())
+    runtime = agent(monkeypatch, sdk)
+    runtime._api_max_retries = config["agent"]["api_max_retries"]
+    runtime._fallback_chain = [{"provider": "openrouter", "model": reserve}]
+    runtime._disable_streaming = True
+    runtime.context_compressor._context_probed = True
+    monkeypatch.setattr("agent.auxiliary_client.resolve_provider_client", lambda *a, **kw: (sdk, reserve))
+    monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *a, **kw: 65536)
+    seen = []
+
+    def call(payload, **kwargs):
+        seen.append(runtime.model)
+        if runtime.model != reserve:
+            raise rejected(402)
+        if reserve_status == 429:
+            raise rejected(429)
+        return full_response()
+
+    monkeypatch.setattr(runtime, "_interruptible_api_call", call)
+    monkeypatch.setattr(runtime, "_interruptible_streaming_api_call", call)
+    monkeypatch.setattr(runtime, "_build_api_kwargs", lambda messages: dict(PAYLOAD, model=runtime.model))
+    result = runtime.run_conversation("test")
+    assert seen == [MODEL, reserve]
+    assert result["completed"] is (reserve_status == 200)
+    if reserve_status == 429:
+        assert result["failed"] is True
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 def test_conversation_refusal_cannot_retry_or_fallback(meter, monkeypatch, streaming):
     sdk = client(full_response())

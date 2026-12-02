@@ -1,12 +1,19 @@
 model:
   # Pin a conversational agent: the random free router can select classifiers.
-  default: nvidia/nemotron-3-ultra-550b-a55b:free
+  default: nvidia/nemotron-3.5-lightning:free
   provider: openrouter
   base_url: https://openrouter.ai/api/v1
 
 # A failed free request must not activate a paid provider or legacy fallback.
 fallback_providers: []
 fallback_model: null
+
+providers:
+  openrouter:
+    models:
+      "nvidia/nemotron-3.5-lightning:free":
+        timeout_seconds: 12
+        stale_timeout_seconds: 12
 
 auxiliary:
   development:
@@ -81,7 +88,7 @@ platforms:
 agent:
   max_turns: 90
   tool_use_enforcement: true
-  api_max_retries: 3
+  api_max_retries: 1
   reasoning_effort: none
 
 stt:
