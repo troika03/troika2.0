@@ -57,25 +57,12 @@ class ProductToolGuardrailController(ToolCallGuardrailController):
         return super().before_call(tool_name, args)
 
     def after_call(self, tool_name, args, result, *, failed=None):
-        from troika_product import capabilities
-        CALL_TOOL = capabilities.CALL_TOOL
-        def _unwrap_untrusted(value):
-            unwrap = getattr(capabilities, "_unwrap_untrusted", None)
-            if unwrap is not None:
-                return unwrap(value)
-            # Compatibility with the deployed gateway's original web wrapper.
-            if value.startswith('<untrusted_tool_result source="web_search">\n'):
-                return value.partition("\n\n")[2].rstrip().removesuffix("</untrusted_tool_result>").strip()
-            return value
+        from troika_product.capabilities import CALL_TOOL, routed_call_failed
 
-        if tool_name == CALL_TOOL and isinstance(result, str):
-            try:
-                if len(result.encode("utf-8")) <= _MAX_SIGNATURE_ARGUMENT_BYTES:
-                    envelope = json.loads(_unwrap_untrusted(result))
-                    if isinstance(envelope, dict) and type(envelope.get("ok")) is bool:
-                        failed = not envelope["ok"]
-            except (ValueError, UnicodeError, RecursionError):
-                pass
+        if tool_name == CALL_TOOL:
+            gateway_failed = routed_call_failed(result)
+            if gateway_failed is not None:
+                failed = gateway_failed
         tool_name, args = guardrail_call(tool_name, args or {})
         return super().after_call(tool_name, args, result, failed=failed)
 

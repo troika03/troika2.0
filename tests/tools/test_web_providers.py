@@ -288,6 +288,9 @@ class TestUnconfiguredErrorEnvelopeParity:
         _reset_for_tests()
 
     def _clear_web_creds(self, monkeypatch):
+        import sys
+
+        monkeypatch.setitem(sys.modules, "ddgs", None)
         for k in (
             "BRAVE_SEARCH_API_KEY",
             "SEARXNG_URL",

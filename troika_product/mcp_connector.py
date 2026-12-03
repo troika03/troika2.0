@@ -21,6 +21,7 @@ from typing import Any
 TOOL_PREFIX = "mcp:"
 CALL_TIMEOUT = 45.0
 LIST_TTL = 600.0
+MAX_LIST_PAGES = 20
 MAX_RESULT_CHARS = 48 * 1024
 MAX_ARGUMENT_BYTES = 16 * 1024
 
@@ -136,7 +137,21 @@ def list_tools(entry: dict, user_id: str | None = None) -> list[dict]:
             return cached[1]
 
     async def action(session):
-        return (await session.list_tools()).tools
+        from mcp.types import PaginatedRequestParams
+
+        tools, seen_cursors = [], set()
+        params = None
+        for _ in range(MAX_LIST_PAGES):
+            page = await session.list_tools(params=params)
+            tools.extend(page.tools)
+            cursor = page.nextCursor
+            if cursor is None:
+                return tools
+            if cursor in seen_cursors:
+                raise MCPUnavailable("repeated tools/list cursor")
+            seen_cursors.add(cursor)
+            params = PaginatedRequestParams(cursor=cursor)
+        raise MCPUnavailable("too many tools/list pages")
     schemas = _schemas(entry, _call(entry, user_id, action))
     with _cache_lock:
         _cache[key] = (time.monotonic(), schemas)
@@ -166,13 +181,18 @@ def call_tool(entry: dict, tool: str, arguments: dict, user_id: str | None = Non
         return await session.call_tool(tool, arguments)
     result = _call(entry, user_id, action)
     parts = []
+    has_text = False
     for block in getattr(result, "content", None) or []:
         text = getattr(block, "text", None)
         if isinstance(text, str):
             parts.append(text)
+            has_text = has_text or bool(text.strip())
         else:
             # Images, audio and embedded resources are not forwarded.
             parts.append(f"[{getattr(block, 'type', 'content')} omitted]")
+    structured = getattr(result, "structuredContent", None)
+    if not has_text and isinstance(structured, dict):
+        parts.append(json.dumps(structured, ensure_ascii=False))
     text = "\n\n".join(parts)
     return {
         "server": entry["id"],

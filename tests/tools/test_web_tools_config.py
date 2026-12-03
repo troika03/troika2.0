@@ -383,9 +383,10 @@ class TestBackendSelection:
              patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test"}):
             assert _get_backend() == "firecrawl"
 
-    def test_fallback_no_keys_defaults_to_firecrawl(self):
-        """No keys, no config → 'firecrawl' (will fail at client init)."""
+    def test_fallback_without_credentials_or_ddgs_defaults_to_firecrawl(self, monkeypatch):
         from tools.web_tools import _get_backend
+
+        monkeypatch.setattr("tools.web_tools._ddgs_package_importable", lambda: False)
         with patch("tools.web_tools._load_web_config", return_value={}):
             assert _get_backend() == "firecrawl"
 
@@ -601,9 +602,11 @@ class TestCheckWebApiKey:
             from tools.web_tools import check_web_api_key
             assert check_web_api_key() is True
 
-    def test_no_keys_returns_false(self):
-        from tools.web_tools import check_web_api_key
-        assert check_web_api_key() is False
+    def test_no_keys_or_ddgs_returns_false(self, monkeypatch):
+        from tools import web_tools
+
+        monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: False)
+        assert web_tools.check_web_api_key() is False
 
     def test_both_keys_returns_true(self):
         with patch.dict(os.environ, {

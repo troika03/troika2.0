@@ -189,6 +189,13 @@ def _get_extract_backend() -> str:
     return _get_capability_backend("extract")
 
 
+def _resolve_extract_provider():
+    """Use the same provider selection for dispatch and tool availability."""
+    from agent.web_search_registry import get_active_extract_provider, get_provider
+
+    return get_provider(_get_extract_backend()) or get_active_extract_provider()
+
+
 def _get_capability_backend(capability: str) -> str:
     """Shared helper for per-capability backend selection.
 
@@ -926,54 +933,19 @@ async def web_extract_tool(
         if not safe_urls:
             results = []
         else:
-            backend = _get_extract_backend()
-
-            # All seven providers (brave-free, ddgs, searxng, exa, parallel,
-            # tavily, firecrawl) now live as plugins. The dispatcher is a
-            # registry lookup + delegation. Some providers' extract() is
-            # async (parallel, firecrawl), others sync (exa, tavily) — we
-            # detect coroutine functions and await; sync functions run
-            # inline (the policy gate, SSRF re-check, etc. live inside the
-            # provider itself for the firecrawl per-URL loop).
-            from agent.web_search_registry import (
-                get_active_extract_provider,
-                get_provider as _wsp_get_provider,
-            )
-
-            provider = _wsp_get_provider(backend) if backend else None
-            if provider is None or not provider.supports_extract():
-                # When the configured name IS registered but doesn't support
-                # extract (search-only providers like brave-free / ddgs /
-                # searxng), surface that as a typed "search-only" error
-                # rather than silently switching backends. When the name
-                # isn't registered at all (typo / uninstalled plugin), fall
-                # through to the active-provider walk.
-                if provider is not None and not provider.supports_extract():
-                    return json.dumps(
-                        {
-                            "success": False,
-                            "error": (
-                                f"{provider.display_name} is a search-only "
-                                "backend and cannot extract URL content. "
-                                "Set web.extract_backend to firecrawl, "
-                                "tavily, exa, or parallel."
-                            ),
-                        },
-                        ensure_ascii=False,
-                    )
-                provider = get_active_extract_provider()
-                if provider is None:
-                    return json.dumps(
-                        {
-                            "success": False,
-                            "error": (
-                                "No web extract provider configured. "
-                                "Set web.extract_backend to firecrawl, "
-                                "tavily, exa, or parallel."
-                            ),
-                        },
-                        ensure_ascii=False,
-                    )
+            provider = _resolve_extract_provider()
+            if provider is None:
+                return tool_error(
+                    "No web extract provider configured. "
+                    "Set web.extract_backend to firecrawl, tavily, exa, or parallel.",
+                    success=False,
+                )
+            if not provider.supports_extract():
+                return tool_error(
+                    f"{provider.display_name} is a search-only backend and cannot extract URL content. "
+                    "Set web.extract_backend to firecrawl, tavily, exa, or parallel.",
+                    success=False,
+                )
 
             logger.info(
                 "Web extract via %s: %d URL(s)", provider.name, len(safe_urls)
@@ -1099,6 +1071,10 @@ async def web_extract_tool(
             for r in response.get("results", [])
         ]
         trimmed_response = {"results": trimmed_results}
+        if trimmed_results and not any(
+            not row["error"] and str(row["content"] or "").strip() for row in trimmed_results
+        ):
+            trimmed_response["success"] = False
 
         if trimmed_response.get("results") == []:
             result_json = tool_error("Content was inaccessible or not found")
@@ -1365,14 +1341,24 @@ async def web_crawl_tool(
 
 # Convenience function to check Firecrawl credentials
 def check_web_api_key() -> bool:
-    """Check whether the configured web backend is available."""
-    configured = _load_web_config().get("backend", "").lower().strip()
-    if configured in {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs"}:
+    """Check configuration for the search backend selected by the dispatcher."""
+    config = _load_web_config()
+    search_backend = (config.get("search_backend") or "").lower().strip()
+    if search_backend and _is_backend_available(search_backend):
+        return True
+    configured = (config.get("backend") or "").lower().strip()
+    if configured in {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai"}:
         return _is_backend_available(configured)
     return any(
         _is_backend_available(backend)
         for backend in ("exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs")
     )
+
+
+def check_web_extract_available() -> bool:
+    """Check configuration for reading pages independently of search."""
+    provider = _resolve_extract_provider()
+    return bool(provider and provider.supports_extract() and provider.is_available())
 
 
 def check_auxiliary_model() -> bool:
@@ -1553,7 +1539,7 @@ registry.register(
     schema=WEB_EXTRACT_SCHEMA,
     handler=lambda args, **kw: web_extract_tool(
         args.get("urls", [])[:5] if isinstance(args.get("urls"), list) else [], "markdown"),
-    check_fn=check_web_api_key,
+    check_fn=check_web_extract_available,
     requires_env=_web_requires_env(),
     is_async=True,
     emoji="📄",

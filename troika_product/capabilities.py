@@ -88,6 +88,7 @@ TOOL_TITLES = {
 ROUTER_TOOLSET = "troika-capabilities"
 SEARCH_TOOL = "troika_tool_search"
 CALL_TOOL = "troika_tool_call"
+_MAX_ROUTED_RECEIPT_BYTES = 1024 * 1024
 
 SEARCH_SCHEMA = {
     "name": SEARCH_TOOL,
@@ -115,7 +116,9 @@ CALL_SCHEMA = {
     ),
     "parameters": {"type": "object", "properties": {
         "tool": {"type": "string"},
-        "arguments": {"type": "object", "description": "Parameters from the discovered schema."},
+        # Provider decoders need an explicit open object for deferred tool arguments.
+        "arguments": {"type": "object", "additionalProperties": True,
+                      "description": "Parameters from the discovered schema."},
     }, "required": ["tool", "arguments"], "additionalProperties": False},
 }
 
@@ -223,12 +226,6 @@ def available_schemas() -> dict[str, dict]:
         if name.startswith("android_"):
             result[name] = {**schema, "parameters": {
                 **schema.get("parameters", {}), "additionalProperties": False}}
-    # The upstream web tool shares one requirement check for search/extract.
-    # A configured search-only provider must not advertise page reading.
-    if "web_extract" in result:
-        from agent.web_search_registry import get_active_extract_provider
-        if get_active_extract_provider() is None:
-            result.pop("web_extract")
     return result
 
 
@@ -452,19 +449,37 @@ def routed_call(name: str, args: Any) -> tuple[str, dict]:
     return name, args
 
 
+def _tool_receipt(result: Any) -> dict | None:
+    if isinstance(result, str):
+        if result.startswith(('<untrusted_tool_result source="web_search">\n',
+                              '<untrusted_tool_result source="mcp">\n')):
+            result = result.partition("\n\n")[2].rstrip().removesuffix("</untrusted_tool_result>").strip()
+        try:
+            result = json.loads(result)
+        except (ValueError, RecursionError):
+            return None
+    return result if isinstance(result, dict) else None
+
+
+def routed_call_failed(result: Any) -> bool | None:
+    """Read the gateway status without inspecting or exposing its tool data."""
+    if isinstance(result, str):
+        try:
+            if len(result.encode("utf-8")) > _MAX_ROUTED_RECEIPT_BYTES:
+                return None
+        except UnicodeError:
+            return None
+    receipt = _tool_receipt(result)
+    status = receipt.get("ok") if receipt is not None else None
+    return not status if isinstance(status, bool) else None
+
+
 def routed_result(name: str, args: Any, result: Any) -> tuple[str, dict, Any]:
     """Unwrap only a gateway receipt matching a known product tool."""
     if name != CALL_TOOL:
         return name, args, result
-    payload = result
-    if isinstance(payload, str):
-        if payload.startswith('<untrusted_tool_result source="web_search">\n'):
-            payload = payload.partition("\n\n")[2].rstrip().removesuffix("</untrusted_tool_result>").strip()
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            return name, args, result
-    if (not isinstance(payload, dict) or not isinstance(payload.get("routed_tool"), str)
+    payload = _tool_receipt(result)
+    if (payload is None or not isinstance(payload.get("routed_tool"), str)
             or payload["routed_tool"] not in TOOL_CAPABILITY):
         return name, args, result
     tool, inner_args = routed_call(name, args)

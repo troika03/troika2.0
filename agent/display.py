@@ -818,6 +818,12 @@ def _detect_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str]
     """
     if result is None:
         return False, ""
+    if tool_name == "troika_tool_call":
+        from troika_product.capabilities import routed_call_failed
+
+        failed = routed_call_failed(result)
+        if failed is not None:
+            return failed, " [error]" if failed else ""
     if file_mutation_result_landed(tool_name, result):
         return False, ""
 

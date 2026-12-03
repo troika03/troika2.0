@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from importlib import import_module
 import json
 import logging
 from pathlib import Path
@@ -25,11 +26,9 @@ from troika_product.development import build_project
 logger = logging.getLogger(__name__)
 
 
-def _documents_available() -> bool:
+def _document_dependency_available(module: str) -> bool:
     try:
-        import docx  # noqa: F401
-        import pptx  # noqa: F401
-        import reportlab  # noqa: F401
+        import_module(module)
     except Exception:
         return False
     return True
@@ -341,7 +340,7 @@ registry.register(
     toolset="troika_documents",
     schema=DOCX_SCHEMA,
     handler=_handle_docx,
-    check_fn=_documents_available,
+    check_fn=lambda: _document_dependency_available("docx"),
     emoji="📝",
 )
 registry.register(
@@ -349,7 +348,7 @@ registry.register(
     toolset="troika_documents",
     schema=PDF_SCHEMA,
     handler=_handle_pdf,
-    check_fn=_documents_available,
+    check_fn=lambda: _document_dependency_available("reportlab"),
     emoji="📄",
 )
 registry.register(
@@ -357,7 +356,7 @@ registry.register(
     toolset="troika_documents",
     schema=PPTX_SCHEMA,
     handler=_handle_pptx,
-    check_fn=_documents_available,
+    check_fn=lambda: _document_dependency_available("pptx"),
     emoji="📊",
 )
 
@@ -372,5 +371,4 @@ registry.register(
                     "path": {"type": "string", "description": "Relative project path; no absolute paths or .."},
                     "content": {"type": "string", "description": "Complete UTF-8 file contents, not a summary, filename or placeholder."}}, "required": ["path", "content"]}}},
                 "required": ["title"]}},
-    check_fn=_documents_available,
 )
