@@ -96,6 +96,8 @@ object PhoneCommandExecutor {
             "camera_photo" -> PhoneSystem.cameraTakePhoto(ctx, params.optBoolean("front", false))
             "screenshot" -> accessibility { it.takeScreenshot() }
             "screen_snapshot" -> ScreenCaptureService.capture(params)
+            // Approved screen control: look, tap, type, scroll with a visible Stop.
+            "device_control" -> DeviceControl.handle(ctx, params)
             // ── Календарь ───────────────────────────────────────────
             "calendar_list_calendars" -> PhoneCalendar.listCalendars(ctx)
             "calendar_list_events" -> PhoneCalendar.listEvents(

@@ -136,10 +136,15 @@ def experimental_feature_flags(
 
 
 def product_toolsets(
-    *, screen_snapshot_enabled: bool, external_vision_enabled: bool
+    *, screen_snapshot_enabled: bool, external_vision_enabled: bool,
+    device_control_enabled: bool = False,
 ) -> list[str]:
     """Return the complete hosted product toolset allowlist."""
     enabled = ["troika-product"]
     if screen_snapshot_enabled and external_vision_enabled:
         enabled.append("troika-screen-snapshot")
+    # Owner decision of 2026-11-14: approved control of the owner's own phone
+    # and PC. The legacy android_tap/pc_gui_control tools stay forbidden.
+    if device_control_enabled:
+        enabled.append("troika-device-control")
     return enabled

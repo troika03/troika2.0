@@ -111,6 +111,19 @@ namespace Troika.Desktop {
             }
         }
         public Task<Dictionary<string, object>> Get(string path, CancellationToken cancellation) { return Call("GET", path, null, cancellation); }
+        // The account's device channel: approved commands for this PC arrive here.
+        public async Task<System.Net.WebSockets.ClientWebSocket> OpenDeviceChannel(CancellationToken cancellation) {
+            await EnsureSession(false, cancellation);
+            var socket = new System.Net.WebSockets.ClientWebSocket();
+            try {
+                socket.Options.SetRequestHeader("Authorization", "Bearer " + Account.Token);
+                socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                var address = new UriBuilder(Address("/v1/phone/commands"));
+                address.Scheme = address.Scheme == "https" ? "wss" : "ws";
+                await socket.ConnectAsync(address.Uri, cancellation);
+                return socket;
+            } catch { socket.Dispose(); throw; }
+        }
         internal async Task<Dictionary<string, object>> ComputerUseLab(string method, string path, object data,
                 CancellationToken cancellation) {
             if (origin.Scheme != "http" || origin.Host != "127.0.0.1")

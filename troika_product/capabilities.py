@@ -61,6 +61,10 @@ CAPABILITIES = (
                ("vision_analyze",), "Анализировать переданное пользователем изображение."),
     Capability("screen", "Просмотр экрана", "Одноразовый снимок экрана в закрытой бете.",
                ("troika_screen_snapshot",), "Анализировать разрешённый одноразовый снимок экрана."),
+    Capability("control", "Управление устройством",
+               "Видеть экран телефона или ПК, нажимать, вводить текст и листать с разрешения владельца.",
+               ("troika_device_control",),
+               "Выполнять задачу на экране телефона или ПК владельца шаг за шагом, проверяя результат."),
 )
 BY_ID = {item.id: item for item in CAPABILITIES}
 TOOL_CAPABILITY = {tool: item.id for item in CAPABILITIES for tool in item.tools}
@@ -84,6 +88,7 @@ TOOL_TITLES = {
     "image_generate": "Генерация изображения", "vision_analyze": "Анализ изображения",
     "image_pollinations_url": "Ссылка на созданное изображение",
     "troika_screen_snapshot": "Одноразовый снимок экрана",
+    "troika_device_control": "Экран, нажатия, ввод и прокрутка",
 }
 ROUTER_TOOLSET = "troika-capabilities"
 SEARCH_TOOL = "troika_tool_search"
@@ -201,9 +206,11 @@ def available_schemas() -> dict[str, dict]:
     """Reuse reviewed toolset resolution, including both screen feature gates."""
     from model_tools import get_tool_definitions
     from troika_product.working_context import compact_enabled
+    from troika_product import device_control
     toolsets = product_toolsets(
             screen_snapshot_enabled=get_session_env("TROIKA_PRODUCT_SCREEN_SNAPSHOT_ENABLED", "") == "1",
             external_vision_enabled=get_session_env("TROIKA_PRODUCT_SCREEN_EXTERNAL_VISION_ENABLED", "") == "1",
+            device_control_enabled=device_control.enabled(),
         )
     previous = get_session_overrides()
     if compact_enabled():
@@ -428,6 +435,9 @@ def execute(args: dict, **kwargs: Any) -> str:
         if tool in {"web_search", "web_extract", "web_research"}:
             from agent.tool_dispatch_helpers import _maybe_wrap_untrusted
             envelope = _maybe_wrap_untrusted("web_search", envelope)
+        elif tool == "troika_device_control" and isinstance(payload, dict) and "screen" in payload:
+            from agent.tool_dispatch_helpers import _maybe_wrap_untrusted
+            envelope = _maybe_wrap_untrusted(tool, envelope)
         return envelope
     except PermissionError:
         return _error("product_identity_required")
@@ -452,7 +462,8 @@ def routed_call(name: str, args: Any) -> tuple[str, dict]:
 def _tool_receipt(result: Any) -> dict | None:
     if isinstance(result, str):
         if result.startswith(('<untrusted_tool_result source="web_search">\n',
-                              '<untrusted_tool_result source="mcp">\n')):
+                              '<untrusted_tool_result source="mcp">\n',
+                              '<untrusted_tool_result source="troika_device_control">\n')):
             result = result.partition("\n\n")[2].rstrip().removesuffix("</untrusted_tool_result>").strip()
         try:
             result = json.loads(result)

@@ -56,6 +56,12 @@ if ($Test) {
     & (Join-Path $output 'AutopilotTests.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Autopilot tests failed.' }
 }
+if ($Test) {
+    & $compiler /nologo /target:exe /platform:x64 /utf8output ('/out:' + (Join-Path $output 'DeviceControlTests.exe')) ('/reference:' + (Join-Path $output 'TroikaDesktop.exe')) $references (Join-Path $root 'tests\DeviceControlTests.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Device control test build failed.' }
+    & (Join-Path $output 'DeviceControlTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Device control tests failed.' }
+}
 Write-Output ('Built: ' + (Join-Path $output 'TroikaDesktop.exe'))
 if ($Test) {
     $backgroundTests = Join-Path $output 'BackgroundIntegrationTests.exe'

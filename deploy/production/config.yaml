@@ -92,6 +92,8 @@ platforms:
           maximum_units: 5000
       product_screen_snapshot_enabled: false
       product_screen_external_vision_enabled: false
+      # Owner decision 2026-11-14: approved control of the owner's own phone/PC.
+      product_device_control_enabled: true
       product_retention_enabled: true
       product_retention_dry_run: false
       product_retention_interval_seconds: 21600

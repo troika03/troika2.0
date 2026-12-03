@@ -115,6 +115,9 @@ def capability_guidance(capability: str, *, device: bool) -> str:
         return guidance + ("\n" + PRESENTATION_GUIDANCE if capability == "documents" else "")
     if capability == "web":
         return WEB_GUIDANCE
+    if capability == "control":
+        from troika_product.device_control import GUIDANCE
+        return GUIDANCE
     if capability == "phone":
         return DEVICE_ROUTING_GUIDANCE
     return ""

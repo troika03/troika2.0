@@ -166,6 +166,12 @@ def _safe_product_approval_event(approval_data: Any) -> Dict[str, Any]:
     return {"description": description, "choices": choices}
 
 
+def _device_control_enabled() -> bool:
+    from troika_product import device_control
+
+    return device_control.enabled()
+
+
 def _coerce_port(value: Any, default: int = DEFAULT_PORT) -> int:
     """Parse a listen port without letting malformed env/config values crash startup."""
     try:
@@ -983,6 +989,10 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                 os.getenv("TROIKA_PRODUCT_SCREEN_EXTERNAL_VISION_ENABLED", "false"),
             )
         )
+        from troika_product import device_control as _device_control
+
+        # None keeps the TROIKA_PRODUCT_DEVICE_CONTROL_ENABLED fallback.
+        _device_control.configure(extra.get("product_device_control_enabled"))
         from troika_product.feature_policy import experimental_feature_flags
 
         self._product_experimental_features = experimental_feature_flags(extra)
@@ -2312,6 +2322,8 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
         """Close live channels and stop transient work for one revoked device."""
         for control in self._computer_controls():
             control.revoke_device(user_id, device_id)
+        from troika_product.device_control import sessions as device_control_sessions
+        device_control_sessions.revoke_device(device_id)
         from troika_product.device_delivery import device_deliveries
         device_deliveries.purge_owner(user_id, device_id)
         from troika_product.development_checks import development_checks
@@ -2867,6 +2879,7 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
                     self._access_registry is not None
                     and self._product_screen_external_vision_enabled
                 ),
+                "device_control": bool(self._access_registry is not None and _device_control_enabled()),
                 "product_quota_enforcement": self._product_quotas_enabled,
                 "experimental": dict(self._product_experimental_features),
                 "session_continuity_header": "X-Hermes-Session-Id",
@@ -3351,10 +3364,21 @@ class APIServerAdapter(CapabilityAPI, BasePlatformAdapter):
             def _record_lifecycle(state: str) -> None:
                 self._record_product_audit(request, f"phone.{state}")
 
+            try:
+                platform = next(
+                    (item.platform for item in self._access_registry.list_devices(principal)
+                     if item.id == principal.device_id),
+                    "android",
+                )
+            except PermissionError:
+                return web.json_response(
+                    _openai_error("Product authentication is required"), status=401
+                )
             return await product_bridge.handle_connection(
                 request,
                 principal.device_id,
                 lifecycle_callback=_record_lifecycle,
+                platform=platform,
             )
         from gateway.platforms.phone_bridge import bridge
         logger.info("Phone WS handshake from %s, bridge id=%s", request.remote, id(bridge))

@@ -158,18 +158,29 @@ class ProductPhoneBridge:
             "torch",
             "camera_photo",
             "screen_snapshot",
+            # Approved screen control; the session and its consent live in
+            # troika_product.device_control. Windows clients use this socket too.
+            "device_control",
         }
     )
     CONFIRMATION_ACTIONS = frozenset({"screen_snapshot"})
+    # Windows clients keep this socket only for approved screen control.
+    PLATFORM_ACTIONS = {"windows": frozenset({"device_control"})}
 
     def __init__(self) -> None:
         self._connections: Dict[str, web.WebSocketResponse] = {}
+        self._connection_loops: Dict[str, asyncio.AbstractEventLoop] = {}
+        self._platforms: Dict[str, str] = {}
         self._pending: Dict[tuple[str, str], asyncio.Future] = {}
         self._lock = asyncio.Lock()
 
     def is_connected(self, device_id: str) -> bool:
         ws = self._connections.get(device_id)
         return ws is not None and not ws.closed
+
+    def is_phone(self, device_id: str) -> bool:
+        """True for a connected Android device; phone tools target only these."""
+        return self.is_connected(device_id) and self._platforms.get(device_id, "android") == "android"
 
     @classmethod
     def is_allowed_action(cls, action: str) -> bool:
@@ -192,9 +203,37 @@ class ProductPhoneBridge:
         if not self.is_allowed_action(action):
             return {"ok": False, "error": "product_action_not_available"}
 
-        async with self._lock:
-            ws = self._connections.get(device_id)
-        if ws is None or ws.closed:
+        ws = self._connections.get(device_id)
+        if ws is None:
+            return {"ok": False, "error": "phone_not_connected"}
+        # Tools run on worker loops. The socket and reply Future both belong
+        # on the API loop, where incoming WebSocket messages are processed.
+        owner_loop = self._connection_loops.get(device_id)
+        command = self._send_command(device_id, ws, action, params, timeout)
+        if owner_loop is None or owner_loop is asyncio.get_running_loop():
+            return await command
+        try:
+            future = asyncio.run_coroutine_threadsafe(command, owner_loop)
+        except RuntimeError:
+            command.close()
+            return {"ok": False, "error": "phone_not_connected"}
+        return await asyncio.wrap_future(future)
+
+    async def _send_command(
+        self,
+        device_id: str,
+        ws: web.WebSocketResponse,
+        action: str,
+        params: Optional[Dict[str, Any]],
+        timeout: float,
+    ) -> Dict[str, Any]:
+        if self._connections.get(device_id) is not ws:
+            return {"ok": False, "error": "phone_connection_closed"}
+        if ws.closed:
+            return {"ok": False, "error": "phone_not_connected"}
+        limited = self.PLATFORM_ACTIONS.get(self._platforms.get(device_id, "android"))
+        if limited is not None and action not in limited:
+            # A phone action never reaches a PC that shares this channel.
             return {"ok": False, "error": "phone_not_connected"}
 
         request_id = uuid.uuid4().hex
@@ -203,17 +242,16 @@ class ProductPhoneBridge:
         self._pending[key] = future
         payload = {"id": request_id, "action": action, "params": params or {}}
         try:
-            await asyncio.wait_for(ws.send_json(payload), timeout=min(5.0, timeout))
-        except Exception:
-            self._pending.pop(key, None)
-            return {"ok": False, "error": "phone_command_send_failed"}
-
-        try:
+            try:
+                await asyncio.wait_for(ws.send_json(payload), timeout=min(5.0, timeout))
+            except Exception:
+                return {"ok": False, "error": "phone_command_send_failed"}
             result = await asyncio.wait_for(future, timeout=timeout)
-            return result if isinstance(result, dict) else {"ok": True}
+            return result
         except asyncio.TimeoutError:
-            self._pending.pop(key, None)
             return {"ok": False, "error": "phone_command_timeout"}
+        finally:
+            self._pending.pop(key, None)
 
     async def disconnect_devices(self, device_ids: set[str]) -> None:
         """Close revoked device sockets and release their pending commands."""
@@ -222,11 +260,10 @@ class ProductPhoneBridge:
             sockets = [
                 self._connections.pop(device_id, None) for device_id in clean_ids
             ]
-            pending_keys = [key for key in self._pending if key[0] in clean_ids]
-        for key in pending_keys:
-            future = self._pending.pop(key, None)
-            if future is not None and not future.done():
-                future.set_result({"ok": False, "error": "device_access_revoked"})
+            for device_id in clean_ids:
+                self._platforms.pop(device_id, None)
+                self._connection_loops.pop(device_id, None)
+                self._fail_pending(device_id, "device_access_revoked")
         for ws in sockets:
             if ws is not None and not ws.closed:
                 try:
@@ -240,6 +277,7 @@ class ProductPhoneBridge:
         device_id: str,
         *,
         lifecycle_callback: Optional[Callable[[str], None]] = None,
+        platform: str = "android",
     ) -> web.WebSocketResponse:
         """Keep a product phone connection scoped to *device_id* only."""
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1024 * 1024)
@@ -249,6 +287,10 @@ class ProductPhoneBridge:
         async with self._lock:
             previous = self._connections.get(device_id)
             self._connections[device_id] = ws
+            self._connection_loops[device_id] = asyncio.get_running_loop()
+            self._platforms[device_id] = platform
+            if previous is not None:
+                self._fail_pending(device_id, "phone_connection_closed")
         if previous is not None and previous is not ws and not previous.closed:
             try:
                 await previous.close(code=1001, message=b"replaced")
@@ -260,7 +302,8 @@ class ProductPhoneBridge:
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
-                    await self._handle_message(device_id, msg.data)
+                    if self._connections.get(device_id) is ws:
+                        await self._handle_message(device_id, msg.data)
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("Product phone WS error for device %s", device_id)
                     break
@@ -268,17 +311,19 @@ class ProductPhoneBridge:
             async with self._lock:
                 if self._connections.get(device_id) is ws:
                     self._connections.pop(device_id, None)
-                    pending_keys = [key for key in self._pending if key[0] == device_id]
-                else:
-                    pending_keys = []
-            for key in pending_keys:
-                future = self._pending.pop(key, None)
-                if future is not None and not future.done():
-                    future.set_result({"ok": False, "error": "phone_connection_closed"})
+                    self._platforms.pop(device_id, None)
+                    self._connection_loops.pop(device_id, None)
+                    self._fail_pending(device_id, "phone_connection_closed")
             if lifecycle_callback is not None:
                 lifecycle_callback("disconnected")
 
         return ws
+
+    def _fail_pending(self, device_id: str, error: str) -> None:
+        for key in [key for key in self._pending if key[0] == device_id]:
+            future = self._pending.pop(key)
+            if not future.done():
+                future.set_result({"ok": False, "error": error})
 
     async def _handle_message(self, device_id: str, data: str) -> None:
         try:
@@ -286,13 +331,15 @@ class ProductPhoneBridge:
         except json.JSONDecodeError:
             logger.warning("Product phone sent invalid JSON for device %s", device_id)
             return
-        msg_id = payload.get("id")
+        msg_id = payload.get("id") if isinstance(payload, dict) else None
         if not isinstance(msg_id, str) or not msg_id:
             return
         future = self._pending.pop((device_id, msg_id), None)
         if future is not None and not future.done():
             result = payload.get("result")
-            future.set_result(result if isinstance(result, dict) else {"ok": True})
+            future.set_result(result if isinstance(result, dict) else {
+                "ok": False, "error": "phone_invalid_response",
+            })
 
 
 # Separate singleton from the legacy local-only bridge above.  Product callers

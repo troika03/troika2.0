@@ -48,6 +48,58 @@ def test_product_bridge_routes_command_only_to_selected_device() -> None:
     asyncio.run(scenario())
 
 
+def test_product_bridge_replies_to_a_tool_running_in_a_worker_thread() -> None:
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def scenario() -> None:
+        bridge = ProductPhoneBridge()
+        app = web.Application()
+
+        async def connect(request):
+            return await bridge.handle_connection(request, "device-one")
+
+        app.router.add_get("/commands", connect)
+        async with TestClient(TestServer(app)) as client:
+            socket = await client.ws_connect("/commands")
+
+            def invoke_tool():
+                return asyncio.run(bridge.send_command("device-one", "status", timeout=1), debug=True)
+
+            tool = asyncio.create_task(asyncio.to_thread(invoke_tool))
+            command = await socket.receive_json(timeout=2)
+            await socket.send_json({"id": command["id"], "result": {"ok": True, "status": "ready"}})
+            assert await tool == {"ok": True, "status": "ready"}
+
+    asyncio.run(scenario(), debug=True)
+
+
+def test_product_bridge_rejects_an_in_flight_reply_after_reconnect() -> None:
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def scenario() -> None:
+        bridge = ProductPhoneBridge()
+        app = web.Application()
+
+        async def connect(request):
+            return await bridge.handle_connection(request, "device-one", platform="windows")
+
+        app.router.add_get("/commands", connect)
+        async with TestClient(TestServer(app)) as client:
+            previous = await client.ws_connect("/commands")
+            pending = asyncio.create_task(bridge.send_command("device-one", "device_control", timeout=5))
+            await previous.receive_json(timeout=2)
+            replacement = await client.ws_connect("/commands")
+            assert await asyncio.wait_for(pending, timeout=2) == {"ok": False, "error": "phone_connection_closed"}
+            pending = asyncio.create_task(bridge.send_command("device-one", "device_control"))
+            command = await replacement.receive_json(timeout=2)
+            await replacement.send_json({"id": command["id"]})
+            assert await pending == {"ok": False, "error": "phone_invalid_response"}
+
+    asyncio.run(scenario())
+
+
 def test_product_bridge_rejects_unlisted_or_unbound_commands() -> None:
     async def scenario() -> None:
         bridge = ProductPhoneBridge()

@@ -32,12 +32,15 @@ class PhoneBridgeClient(
 
     private var ws: WebSocket? = null
     private val isRunning = AtomicBoolean(false)
+    /** Set after the server rejected the token: the next connect refreshes it first. */
+    private val refreshToken = AtomicBoolean(false)
     private var reconnectDelayMs = 2000L
     private val maxReconnectDelayMs = 60_000L
 
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
-        connect()
+        // Token refresh is a network call; never run it on the service's main thread.
+        Thread { connect() }.apply { name = "PhoneBridgeConnect" }.start()
     }
 
     fun stop() {
@@ -52,9 +55,15 @@ class PhoneBridgeClient(
         val wsUrl = serverUrl.replaceFirst("http", "ws").trimEnd('/') + "/v1/phone/commands"
         Log.i(tag, "WS connecting")
 
+        // Access tokens expire; take a current one for every (re)connect.
+        val token = try {
+            NativeAccountSession.accessToken(ctx, serverUrl, force = refreshToken.getAndSet(false))
+        } catch (_: Exception) {
+            ""
+        }.ifBlank { apiKey }
         val req = Request.Builder()
             .url(wsUrl)
-            .header("Authorization", "Bearer $apiKey")
+            .header("Authorization", "Bearer $token")
             .build()
 
         ws = client.newWebSocket(req, object : WebSocketListener() {
@@ -85,6 +94,7 @@ class PhoneBridgeClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (response?.code == 401) refreshToken.set(true)
                 Log.w(tag, "WS transport failed")
                 scheduleReconnect()
             }

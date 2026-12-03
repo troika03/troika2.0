@@ -95,7 +95,7 @@ namespace Troika.Desktop {
                 closed = true; recordingLimit.Stop(); reminderTimer.Stop(); recorder.Dispose(); StopPlayback();
                 DisposeCodex(); DisposeBackgroundVoice();
                 DisposeProjectTray();
-                DisposeAutopilotObserver();
+                DisposeAutopilotObserver(); DisposeDeviceControl();
                 if (hotkeyRegistered) UnregisterHotKey(handle, 17);
                 api.Dispose(); var closing = Dispatcher.BeginInvoke(new Action(Close));
             };
@@ -286,7 +286,7 @@ namespace Troika.Desktop {
             });
         }
         private async Task RefreshAccount() {
-            ObserveAutopilot();
+            ObserveAutopilot(); SyncDeviceControl();
             var value = await api.Get("/v1/sessions?limit=30", CancellationToken.None); sessions.Clear(); sessions.AddRange(Json.Rows(value, "sessions")); RenderHistory(); profile.Content = "Аккаунт";
             await ReceiveFiles();
         }

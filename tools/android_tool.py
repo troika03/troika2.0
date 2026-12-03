@@ -57,7 +57,7 @@ def _check_phone_connected():
     try:
         if _is_product_phone_context():
             device_id = _product_device_id()
-            return bool(device_id and _bridge().is_connected(device_id))
+            return bool(device_id and _bridge().is_phone(device_id))
         return _bridge().is_connected()
     except Exception:
         return False

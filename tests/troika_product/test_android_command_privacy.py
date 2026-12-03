@@ -230,7 +230,7 @@ public class Request {
     }
 }
 """,
-    "okhttp3/Response.java": "package okhttp3; public class Response {}",
+    "okhttp3/Response.java": "package okhttp3; public class Response { public int getCode() { return 200; } }",
     "okhttp3/WebSocket.java": """
 package okhttp3;
 public interface WebSocket { boolean send(String value); boolean close(int code, String reason); }
@@ -275,7 +275,9 @@ package com.troika.hermes_assistant
 import android.content.Context
 import org.json.JSONObject
 class MainActivity
+object R { object drawable { const val ic_stat_troika = 1 } }
 object HermesListenerService { const val PREFS="fixture"; const val PREF_URL="url"; const val PREF_KEY="key" }
+object NativeAccountSession { fun accessToken(context: Context, serverUrl: String, force: Boolean = false) = "" }
 class EdgeTtsPlayer(vararg args: Any?) { fun speak(text: String, done: () -> Unit) { done() }; fun stop() {} }
 object ScreenCaptureService { fun capture(vararg args: Any?) = JSONObject().put("ok", true) }
 object PhoneFiles {
@@ -346,6 +348,10 @@ public class AndroidCommandPrivacyHarness {
         Context context = new Context();
         PhoneBridgeClient bridge = new PhoneBridgeClient(context, "https://" + PRIVATE + ".invalid", PRIVATE);
         bridge.start();
+        // The connection opens on a worker thread so the token refresh never blocks the service.
+        long connectDeadline = System.nanoTime() + 5_000_000_000L;
+        while (OkHttpClient.request == null && System.nanoTime() < connectDeadline) Thread.sleep(5);
+        check(OkHttpClient.request != null, "bridge must connect");
         check(OkHttpClient.request.authorization.equals("Bearer " + PRIVATE), "authentication forwarded");
         check(OkHttpClient.request.url.contains(PRIVATE), "target URL forwarded");
         safe(Log.events, "connection log must not contain URL or token");
@@ -457,7 +463,8 @@ def test_android_command_callers_do_not_log_or_echo_private_payloads(tmp_path):
     app_fixtures = tmp_path / "AppFixtures.kt"
     app_fixtures.write_text(KOTLIN_FIXTURES, encoding="utf-8")
     classpath = [android, stubs, json_jar, compiler[1], compiler[-1]]
-    sources = [SOURCE / name for name in ("PhoneBridgeClient.kt", "AppNameResolver.kt", "PhoneCommandExecutor.kt", "HermesAccessibilityService.kt")]
+    sources = [SOURCE / name for name in ("PhoneBridgeClient.kt", "AppNameResolver.kt", "PhoneCommandExecutor.kt", "HermesAccessibilityService.kt",
+                                         "DeviceControl.kt", "DeviceControlGate.kt")]
     _compile_kotlin(java, compiler, classpath, [*sources, app_fixtures], production, tmp_path)
     harness = tmp_path / "AndroidCommandPrivacyHarness.java"
     harness.write_text(HARNESS, encoding="utf-8")

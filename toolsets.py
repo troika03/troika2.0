@@ -553,6 +553,12 @@ TOOLSETS = {
         "includes": [],
     },
 
+    "troika-device-control": {
+        "description": "Owner-approved screen reading, taps, typing and scrolling on a signed-in phone or PC.",
+        "tools": ["troika_device_control"],
+        "includes": [],
+    },
+
     "troika-product": {
         "description": "Hosted Troika toolkit with private files and paired-phone controls.",
         # Keep the reviewed media names explicit. The legacy `safe` composite
